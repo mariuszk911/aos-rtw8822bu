@@ -170,6 +170,8 @@ static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm)
         case 0:                                /* management */
             if(u->ru_Scanning)
                 rtw_scan_rx_mgmt(u, hdr, len, dbm);
+            else
+                rtw_sta_rx_mgmt(u, hdr, len, dbm);
             break;
         case 2:                                /* data */
             if(!u->ru_Scanning)

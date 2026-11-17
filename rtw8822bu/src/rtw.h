@@ -66,6 +66,17 @@ struct RtwNet
     UBYTE ies[RTW_MAX_IES];
 };
 
+/* per-frame TX parameters (subset of rtw_tx_pkt_info) */
+struct RtwTxInfo
+{
+    UBYTE qsel, macid, rate_id, rate, sec_type;
+    BOOL  use_rate, en_hwseq, bmc;
+    UWORD seq;
+};
+
+/* station join state */
+enum { STA_IDLE, STA_AUTH_WAIT, STA_AUTH_OK, STA_ASSOC_WAIT, STA_ASSOC_OK, STA_FAILED };
+
 struct RtwFifo
 {
     UWORD rsvd_drv_pg_num, txff_pg_num, rsvd_pg_num, acq_pg_num, rsvd_boundary;
@@ -157,9 +168,15 @@ struct RtwUnit
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
-    /* station state */
+    /* station state (station.c) */
     BOOL               ru_Associated;   /* data frames from ru_Bssid are delivered */
-    UBYTE              ru_Bssid[6];
+    UBYTE              ru_Bssid[6];     /* target while joining, AP when associated */
+    UBYTE              ru_JoinState;    /* STA_* */
+    UWORD              ru_JoinStatus;   /* last 802.11 status / reason code */
+    UWORD              ru_Aid;
+    ULONG              ru_RaMask;       /* rates both sides support (RA mask bits) */
+    struct RtwNet      ru_CurNet;       /* the network we joined */
+    struct List        ru_EventList;    /* pending S2_ONEVENT requests */
 
     /* scan state (scan.c) */
     BOOL               ru_Scanning;
@@ -227,6 +244,20 @@ void rtw_core_start_cfg(struct RtwUnit *u);
 /* channel.c */
 void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
 
+/* tx.c */
+LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len);
+LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len);
+
+/* station.c */
+void rtw_sta_port_init(struct RtwUnit *u);
+LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid);
+void rtw_sta_leave(struct RtwUnit *u, BOOL send_deauth);
+void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
+#define RTW_ENOENT   -2   /* network not found */
+#define RTW_EAUTH    -13  /* authentication / association refused */
+#define RTW_ETIMEOUT -110
+#define RTW_ENOTSUP  -95
+
 /* scan.c */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
 void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
@@ -244,7 +275,8 @@ void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 struct RtwDevBase *rtw_dev_create(struct RtwBase *nh);
 void rtw_dev_remove(struct RtwBase *nh);
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *ioreq);
-void rtw_dev_abort_all(struct RtwUnit *u, BYTE error);
+void rtw_dev_abort_all(struct RtwUnit *u, BYTE error, BOOL events);
+void rtw_dev_event(struct RtwUnit *u, ULONG events);
 
 /* class.c */
 struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti);

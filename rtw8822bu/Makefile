@@ -14,7 +14,7 @@ NAME  := rtw8822bu
 BUILD := build
 GEN   := $(BUILD)/generated
 OBJ   := $(BUILD)/obj
-SRCS  := class dev hal_usb mac fw macinit phy channel h2c scan rx tables_8822b efuse probe
+SRCS  := class dev hal_usb mac fw macinit phy channel h2c scan rx tx station tables_8822b efuse probe
 
 CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
 	-Wall -Wno-pointer-sign -Wno-unused-function -Wno-int-conversion \
@@ -30,9 +30,9 @@ CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
 LIBDEFS := $(GEN)/$(NAME)_libdefs.h
 OBJS    := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS))) $(OBJ)/class_startup.o $(OBJ)/debug_stubs.o
 
-all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwScan
+all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwScan $(BUILD)/RtwJoin
 
-$(BUILD)/RtwScan: tools/RtwScan.c
+$(BUILD)/RtwScan $(BUILD)/RtwJoin: $(BUILD)/%: tools/%.c
 	mkdir -p $(dir $@)
 	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -Iinclude -o $@ $<
 

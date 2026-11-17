@@ -241,8 +241,11 @@ AROS_UFH0(void, rtwUnitTask)
                            (STRPTR) RTW_DEVNAME, u->ru_UnitNo,
                            u->ru_ChipUp ? (STRPTR) "ready" : (STRPTR) "failed to start");
 
+            u->ru_Associated = FALSE;
+            u->ru_JoinState = STA_IDLE;
             if(u->ru_ChipUp)
             {
+                rtw_sta_port_init(u);
                 rtw_usb_rx_agg(u, TRUE);
                 if(!rtw_rx_start(u))
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
@@ -273,6 +276,8 @@ AROS_UFH0(void, rtwUnitTask)
                     break;
             }
 
+            if(u->ru_ChipUp && u->ru_Associated)
+                rtw_sta_leave(u, TRUE);
             rtw_rx_stop(u);
 
             /* stop accepting requests, fail what is queued or parked */
@@ -286,7 +291,8 @@ AROS_UFH0(void, rtwUnitTask)
                 ReplyMsg(&io->ios2_Req.io_Message);
             }
             Permit();
-            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE);
+            rtw_dev_event(u, S2EVENT_HARDWARE | S2EVENT_DISCONNECT);
+            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE, TRUE);
             FreeSignal(port->mp_SigBit);
 
             if(u->ru_ChipUp)
@@ -375,6 +381,7 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
         u->ru_Unit.unit_MsgPort.mp_Node.ln_Type = NT_MSGPORT;
         NewList(&u->ru_BufManList);
         NewList(&u->ru_OrphanList);
+        NewList(&u->ru_EventList);
         /* lowest free unit number */
         for(unitno = 0;; unitno++)
         {

@@ -190,7 +190,8 @@ static LONG devAbortIO(register struct IOSana2Req *ioreq __asm("a1"),
     {
         /* still queued on the unit port, or parked in a read list */
         found = in_list(&u->ru_Unit.unit_MsgPort.mp_MsgList, ioreq) ||
-                in_list(&u->ru_OrphanList, ioreq);
+                in_list(&u->ru_OrphanList, ioreq) ||
+                in_list(&u->ru_EventList, ioreq);
         for(bm = (struct RtwBufMan *) u->ru_BufManList.lh_Head;
             !found && bm->bm_Node.ln_Succ;
             bm = (struct RtwBufMan *) bm->bm_Node.ln_Succ)
@@ -259,7 +260,7 @@ static const UWORD supported_commands[] =
     S2_TRACKTYPE, S2_UNTRACKTYPE, S2_GETGLOBALSTATS, S2_ONEVENT, S2_READORPHAN,
     S2_ONLINE, S2_OFFLINE, NSCMD_DEVICEQUERY,
     S2_ADDMULTICASTADDRESSES, S2_DELMULTICASTADDRESSES,
-    S2_GETNETWORKS, S2_GETSIGNALQUALITY,
+    S2_GETNETWORKS, S2_GETSIGNALQUALITY, S2_SETOPTIONS, S2_GETNETWORKINFO,
     0
 };
 
@@ -316,13 +317,49 @@ static BOOL cmd_ns_device_query(struct RtwUnit *u, struct IOSana2Req *io)
     return TRUE;
 }
 
+/* One network as a tag list allocated from the caller's pool
+   (prism2-compatible tags incl. the raw IEs). NULL when out of memory. */
+#define NET_TAGS 11
+static struct TagItem *net_tags(APTR pool, const struct RtwNet *n, UWORD aid)
+{
+    struct TagItem *list, *t;
+    UBYTE *bssid, *ies;
+    char *s;
+
+    t = list = AllocPooled(pool, NET_TAGS * sizeof(struct TagItem));
+    bssid = AllocPooled(pool, 6);
+    s = AllocPooled(pool, 33);
+    ies = AllocPooled(pool, 2 + n->ie_len);
+    if(!t || !bssid || !s || !ies)
+        return NULL;
+    CopyMem((APTR) n->bssid, bssid, 6);
+    CopyMem((APTR) n->ssid, s, n->ssid_len + 1);
+    *(UWORD *) ies = n->ie_len;
+    CopyMem((APTR) n->ies, ies + 2, n->ie_len);
+
+    t->ti_Tag = S2INFO_BSSID;          t->ti_Data = (IPTR) bssid;         t++;
+    t->ti_Tag = S2INFO_InfoElements;   t->ti_Data = (IPTR) ies;           t++;
+    t->ti_Tag = S2INFO_Channel;        t->ti_Data = n->channel;           t++;
+    t->ti_Tag = S2INFO_BeaconInterval; t->ti_Data = n->beacon_int;        t++;
+    t->ti_Tag = S2INFO_Capabilities;   t->ti_Data = n->capab;             t++;
+    t->ti_Tag = S2INFO_Signal;         t->ti_Data = (IPTR) (LONG) n->dbm; t++;
+    t->ti_Tag = S2INFO_Noise;          t->ti_Data = (IPTR) (LONG) -95;    t++;
+    t->ti_Tag = S2INFO_Band;           t->ti_Data = n->channel > 14 ? S2BAND_A : S2BAND_G; t++;
+    t->ti_Tag = S2INFO_SSID;           t->ti_Data = (IPTR) s;             t++;
+    if(aid)
+    {
+        t->ti_Tag = S2INFO_AssocID;    t->ti_Data = aid;                  t++;
+    }
+    t->ti_Tag = TAG_END;
+    return list;
+}
+
 /* S2_GETNETWORKS: ios2_Data = memory pool, ios2_StatData = tags (S2INFO_SSID filter).
    Reply: ios2_StatData = array of tag lists (from the pool), ios2_DataLength = count. */
-#define NET_TAGS 10
 static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
 {
     APTR pool = io->ios2_Data;
-    struct TagItem *ti, **lists = NULL, *t;
+    struct TagItem *ti, **lists = NULL;
     const char *ssid = NULL;
     ULONG i;
 
@@ -331,11 +368,8 @@ static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
         set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
         return TRUE;
     }
-    for(ti = io->ios2_StatData; ti && ti->ti_Tag != TAG_DONE; ti++)
-    {
-        if(ti->ti_Tag == TAG_MORE) { ti = (struct TagItem *) ti->ti_Data; if(!ti) break; ti--; continue; }
-        if(ti->ti_Tag == S2INFO_SSID) ssid = (const char *) ti->ti_Data;
-    }
+    if((ti = rtw_find_tag(S2INFO_SSID, io->ios2_StatData)))
+        ssid = (const char *) ti->ti_Data;
 
     if(rtw_scan(u, ssid))
     {
@@ -350,38 +384,122 @@ static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
     }
     for(i = 0; i < u->ru_NumNets; i++)
     {
-        struct RtwNet *n = &u->ru_Nets[i];
-        UBYTE *bssid, *ies;
-        char *s;
-
-        t = lists[i] = AllocPooled(pool, NET_TAGS * sizeof(struct TagItem));
-        bssid = AllocPooled(pool, 6);
-        s = AllocPooled(pool, 33);
-        ies = AllocPooled(pool, 2 + n->ie_len);
-        if(!t || !bssid || !s || !ies)
+        if(!(lists[i] = net_tags(pool, &u->ru_Nets[i], 0)))
         {
             set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
             return TRUE;
         }
-        CopyMem(n->bssid, bssid, 6);
-        CopyMem(n->ssid, s, n->ssid_len + 1);
-        *(UWORD *) ies = n->ie_len;
-        CopyMem(n->ies, ies + 2, n->ie_len);
-
-        t->ti_Tag = S2INFO_BSSID;          t->ti_Data = (IPTR) bssid;         t++;
-        t->ti_Tag = S2INFO_InfoElements;   t->ti_Data = (IPTR) ies;           t++;
-        t->ti_Tag = S2INFO_Channel;        t->ti_Data = n->channel;           t++;
-        t->ti_Tag = S2INFO_BeaconInterval; t->ti_Data = n->beacon_int;        t++;
-        t->ti_Tag = S2INFO_Capabilities;   t->ti_Data = n->capab;             t++;
-        t->ti_Tag = S2INFO_Signal;         t->ti_Data = (IPTR) (LONG) n->dbm; t++;
-        t->ti_Tag = S2INFO_Noise;          t->ti_Data = (IPTR) (LONG) -95;    t++;
-        t->ti_Tag = S2INFO_Band;           t->ti_Data = n->channel > 14 ? S2BAND_A : S2BAND_G; t++;
-        t->ti_Tag = S2INFO_SSID;           t->ti_Data = (IPTR) s;             t++;
-        t->ti_Tag = TAG_END;
     }
     io->ios2_StatData = lists;
     io->ios2_DataLength = u->ru_NumNets;
     return TRUE;
+}
+
+/* S2_SETOPTIONS: ios2_Data = tag list. S2INFO_SSID (+ optional S2INFO_BSSID)
+   joins that network before the request is replied; S2INFO_Disassociate
+   leaves. S2EVENT_CONNECT / S2EVENT_DISCONNECT report the outcome too. */
+static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
+{
+    struct TagItem *tags = io->ios2_Data, *ti;
+    const UBYTE *bssid = NULL;
+    LONG err;
+
+    if((ti = rtw_find_tag(S2INFO_PortType, tags)) && ti->ti_Data != S2PORT_MANAGED)
+    {
+        set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_INVALID_OPTION);
+        return;
+    }
+    if((ti = rtw_find_tag(S2INFO_Encryption, tags)) && ti->ti_Data != S2ENC_NONE)
+    {
+        set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_INVALID_OPTION);
+        return;
+    }
+    if(rtw_find_tag(S2INFO_Disassociate, tags))
+    {
+        rtw_sta_leave(u, TRUE);
+        u->ru_Stats.Reconfigurations++;
+        return;
+    }
+    if(!(ti = rtw_find_tag(S2INFO_SSID, tags)))
+        return;                                         /* nothing we act on */
+    if(!ti->ti_Data)
+    {
+        set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
+        return;
+    }
+    {
+        struct TagItem *bt = rtw_find_tag(S2INFO_BSSID, tags);
+        if(bt && bt->ti_Data)
+            bssid = (const UBYTE *) bt->ti_Data;
+    }
+
+    u->ru_Stats.Reconfigurations++;
+    switch((err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid)))
+    {
+        case RTW_OK:
+            break;
+        case RTW_ENOENT:
+            set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_GENERIC_ERROR);
+            break;
+        case RTW_ENOTSUP:
+            set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_INVALID_OPTION);
+            break;
+        case RTW_EAUTH:
+        case RTW_ETIMEOUT:
+            set_err(io, S2ERR_OUTOFSERVICE, S2WERR_AUTHENTICATION_FAILED);
+            break;
+        default:
+            set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+            break;
+    }
+}
+
+#define KNOWN_EVENTS (S2EVENT_ERROR | S2EVENT_TX | S2EVENT_RX | S2EVENT_ONLINE | \
+                      S2EVENT_OFFLINE | S2EVENT_BUFF | S2EVENT_HARDWARE | S2EVENT_SOFTWARE | \
+                      S2EVENT_CONNECT | S2EVENT_DISCONNECT)
+
+/* S2_ONEVENT: ios2_WireError = wanted events. Replied at once only for the
+   current online/offline state (like prism2), else parked. */
+static BOOL cmd_on_event(struct RtwUnit *u, struct IOSana2Req *io)
+{
+    ULONG wanted = io->ios2_WireError, now;
+
+    if(wanted & ~KNOWN_EVENTS)
+    {
+        set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_BAD_EVENT);
+        return TRUE;
+    }
+    now = (u->ru_Online ? S2EVENT_ONLINE : S2EVENT_OFFLINE) & wanted;
+    io->ios2_WireError = wanted;
+    if(now)
+    {
+        io->ios2_WireError = now;
+        return TRUE;
+    }
+    Forbid();
+    AddTail(&u->ru_EventList, &io->ios2_Req.io_Message.mn_Node);
+    Permit();
+    return FALSE;
+}
+
+/* reply every S2_ONEVENT request waiting for one of these events */
+void rtw_dev_event(struct RtwUnit *u, ULONG events)
+{
+    struct IOSana2Req *io, *next;
+
+    Forbid();
+    for(io = (struct IOSana2Req *) u->ru_EventList.lh_Head;
+        (next = (struct IOSana2Req *) io->ios2_Req.io_Message.mn_Node.ln_Succ);
+        io = next)
+    {
+        if(io->ios2_WireError & events)
+        {
+            io->ios2_WireError &= events;
+            Remove(&io->ios2_Req.io_Message.mn_Node);
+            ReplyMsg(&io->ios2_Req.io_Message);
+        }
+    }
+    Permit();
 }
 
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
@@ -424,7 +542,7 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             break;
 
         case CMD_FLUSH:
-            rtw_dev_abort_all(u, IOERR_ABORTED);
+            rtw_dev_abort_all(u, IOERR_ABORTED, TRUE);
             break;
 
         case S2_DEVICEQUERY:
@@ -449,8 +567,11 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
                 break;
             }
             CopyMem(io->ios2_SrcAddr, u->ru_CurAddr, 6);
+            if(u->ru_ChipUp)
+                rtw_sta_port_init(u);
             u->ru_Configured = TRUE;
             u->ru_Online = TRUE;
+            rtw_dev_event(u, S2EVENT_ONLINE);
             break;
 
         case S2_ONLINE:
@@ -459,12 +580,20 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
                 set_err(io, S2ERR_BAD_STATE, S2WERR_NOT_CONFIGURED);
                 break;
             }
-            u->ru_Online = TRUE;
+            if(!u->ru_Online)
+            {
+                u->ru_Online = TRUE;
+                rtw_dev_event(u, S2EVENT_ONLINE);
+            }
             break;
 
         case S2_OFFLINE:
-            u->ru_Online = FALSE;
-            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE);
+            if(u->ru_Online)
+            {
+                u->ru_Online = FALSE;
+                rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE, FALSE);
+                rtw_dev_event(u, S2EVENT_OFFLINE);
+            }
             break;
 
         case S2_ADDMULTICASTADDRESS:
@@ -483,8 +612,20 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             break;
 
         case S2_ONEVENT:
-            /* events not implemented yet */
-            set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_BAD_EVENT);
+            reply = cmd_on_event(u, io);
+            break;
+
+        case S2_SETOPTIONS:
+            cmd_set_options(u, io);
+            break;
+
+        case S2_GETNETWORKINFO:
+            if(!io->ios2_Data)
+                set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
+            else if(!u->ru_Associated)
+                set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
+            else if(!(io->ios2_StatData = net_tags(io->ios2_Data, &u->ru_CurNet, u->ru_Aid)))
+                set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
             break;
 
         case S2_GETNETWORKS:
@@ -492,8 +633,20 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             break;
 
         case S2_GETSIGNALQUALITY:
-            set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
+        {
+            struct Sana2SignalQuality *q = io->ios2_StatData;
+
+            if(!q)
+                set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
+            else if(!u->ru_Associated)
+                set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
+            else
+            {
+                q->SignalLevel = u->ru_CurNet.dbm;
+                q->NoiseLevel = -95;
+            }
             break;
+        }
 
         default:
             set_err(io, IOERR_NOCMD, S2WERR_GENERIC_ERROR);
@@ -516,8 +669,8 @@ static void abort_list(struct List *l, BYTE error)
     }
 }
 
-/* reply all parked reads */
-void rtw_dev_abort_all(struct RtwUnit *u, BYTE error)
+/* reply all parked reads (and event requests if 'events') */
+void rtw_dev_abort_all(struct RtwUnit *u, BYTE error, BOOL events)
 {
     struct RtwBufMan *bm;
 
@@ -526,6 +679,8 @@ void rtw_dev_abort_all(struct RtwUnit *u, BYTE error)
         bm = (struct RtwBufMan *) bm->bm_Node.ln_Succ)
         abort_list(&bm->bm_RxQueue, error);
     abort_list(&u->ru_OrphanList, error);
+    if(events)
+        abort_list(&u->ru_EventList, error);
     Permit();
 }
 

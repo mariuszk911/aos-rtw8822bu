@@ -29,7 +29,9 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
    [x] RX data path: bulk IN always pending in the unit task, RX aggregation,
        802.11 → Ethernet, CMD_READ/S2_READORPHAN with buffer management (untested
        until association works)
-   [ ] Open-network association, TX data path for Roadshow
+   [x] Open-network association (auth/assoc, port/BSSID/AID, media status + RA H2C),
+       S2_SETOPTIONS / S2_GETNETWORKINFO / S2_ONEVENT (untested on hardware)
+   [ ] TX data path for Roadshow
 6. [ ] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP)
 
 ## Tools
@@ -38,6 +40,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
 - `RtwLog` (Amiga): print this class's log lines; `FLUSH` clears the log, `ALL` shows every class.
   Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
+- `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
+  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S` — e.g. `RtwJoin MyNet LISTEN`
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.
 - `tools/gen_pwrseq.py`, `tools/gen_defs.py`, `tools/gen_tables.py`: regenerate headers from Linux rtw88 sources.
 
