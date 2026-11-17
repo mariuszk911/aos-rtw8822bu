@@ -80,7 +80,7 @@ ADD2EXPUNGELIB(libExpunge, 0)
 /* ------------------------------------------------------------------ */
 /* Tag helper (avoids needing utility.library)                         */
 
-static struct TagItem *rtwFindTag(Tag tag, struct TagItem *ti)
+struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti)
 {
     while(ti)
     {
@@ -162,15 +162,21 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                                          EA_TransferType, USEAF_BULK,
                                          TAG_END)))
         {
-            if(!(u->ru_EPInPipe = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, u->ru_EPIn)))
-                return FALSE;
-            /* reads stay pending until data arrives (like rtw88's RX URBs) */
-            psdSetAttrs(PGA_PIPE, u->ru_EPInPipe,
-                        PPA_NakTimeout, FALSE,
-                        PPA_AllowRuntPackets, TRUE,
-                        TAG_END);
-            if(!(u->ru_RxBuf = AllocVec(RTW_RXBUF_SIZE, MEMF_PUBLIC|MEMF_CLEAR)))
-                return FALSE;
+            UWORD i;
+
+            /* several pipes on the one bulk IN endpoint, each with a read
+               that stays pending until data arrives (rtw88's RX URBs) */
+            for(i = 0; i < RTW_RX_XFERS; i++)
+            {
+                if(!(u->ru_RxPipe[i] = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, u->ru_EPIn)))
+                    return FALSE;
+                psdSetAttrs(PGA_PIPE, u->ru_RxPipe[i],
+                            PPA_NakTimeout, FALSE,
+                            PPA_AllowRuntPackets, TRUE,
+                            TAG_END);
+                if(!(u->ru_RxBuf[i] = AllocVec(RTW_RXBUF_SIZE, MEMF_PUBLIC)))
+                    return FALSE;
+            }
         }
         if(!u->ru_NumOut)
         {
@@ -189,13 +195,17 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     {
         if(u->ru_EPOutPipe[i]) { psdFreePipe(u->ru_EPOutPipe[i]); u->ru_EPOutPipe[i] = NULL; }
     }
-    if(u->ru_EPInPipe)    { psdFreePipe(u->ru_EPInPipe); u->ru_EPInPipe = NULL; }
+    for(i = 0; i < RTW_RX_XFERS; i++)
+    {
+        if(u->ru_RxPipe[i])   { psdFreePipe(u->ru_RxPipe[i]); u->ru_RxPipe[i] = NULL; }
+        if(u->ru_RxBuf[i])    { FreeVec(u->ru_RxBuf[i]); u->ru_RxBuf[i] = NULL; }
+        u->ru_RxPending[i] = FALSE;
+    }
     if(u->ru_EP0Pipe)     { psdFreePipe(u->ru_EP0Pipe); u->ru_EP0Pipe = NULL; }
     if(u->ru_TaskMsgPort) { DeleteMsgPort(u->ru_TaskMsgPort); u->ru_TaskMsgPort = NULL; }
     if(u->ru_CtrlBuf)     { FreeVec(u->ru_CtrlBuf); u->ru_CtrlBuf = NULL; }
     if(u->ru_EfuseMap)    { FreeVec(u->ru_EfuseMap); u->ru_EfuseMap = NULL; }
     if(u->ru_TxBuf)       { FreeVec(u->ru_TxBuf); u->ru_TxBuf = NULL; }
-    if(u->ru_RxBuf)       { FreeVec(u->ru_RxBuf); u->ru_RxBuf = NULL; }
     if(u->ru_Fw)          { FreeVec(u->ru_Fw); u->ru_Fw = NULL; }
     if(u->ru_Nets)        { FreeVec(u->ru_Nets); u->ru_Nets = NULL; }
 }
@@ -231,13 +241,39 @@ AROS_UFH0(void, rtwUnitTask)
                            (STRPTR) RTW_DEVNAME, u->ru_UnitNo,
                            u->ru_ChipUp ? (STRPTR) "ready" : (STRPTR) "failed to start");
 
-            mask = (1L << port->mp_SigBit) | SIGBREAKF_CTRL_C;
-            do
+            if(u->ru_ChipUp)
             {
-                while((io = (struct IOSana2Req *) GetMsg(port)))
+                rtw_usb_rx_agg(u, TRUE);
+                if(!rtw_rx_start(u))
+                    psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
+            }
+
+            /* Bulk IN completions arrive on the task port, SANA-II requests
+               on the unit port. Register I/O inside either handler can eat
+               the port signals (psdWaitPipe restores them, but be safe):
+               only Wait() once both ports are empty. */
+            mask = (1L << port->mp_SigBit) | (1L << u->ru_TaskMsgPort->mp_SigBit) | SIGBREAKF_CTRL_C;
+            for(;;)
+            {
+                BOOL busy = rtw_rx_poll(u) != 0;
+
+                if((io = (struct IOSana2Req *) GetMsg(port)))
+                {
                     rtw_dev_process(u, io);
+                    busy = TRUE;
+                }
+                if(busy)
+                {
+                    if(SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+                        break;
+                    continue;
+                }
                 sigs = Wait(mask);
-            } while(!(sigs & SIGBREAKF_CTRL_C));
+                if(sigs & SIGBREAKF_CTRL_C)
+                    break;
+            }
+
+            rtw_rx_stop(u);
 
             /* stop accepting requests, fail what is queued or parked */
             Forbid();
@@ -337,7 +373,8 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
         NewList(&u->ru_Unit.unit_MsgPort.mp_MsgList);
         u->ru_Unit.unit_MsgPort.mp_Flags = PA_IGNORE;
         u->ru_Unit.unit_MsgPort.mp_Node.ln_Type = NT_MSGPORT;
-        NewList(&u->ru_ReadList);
+        NewList(&u->ru_BufManList);
+        NewList(&u->ru_OrphanList);
         /* lowest free unit number */
         for(unitno = 0;; unitno++)
         {
@@ -452,32 +489,32 @@ AROS_LH3(LONG, usbGetAttrsA,
 
     if(type == UGA_CLASS)
     {
-        if((ti = rtwFindTag(UCCA_Priority, tags)))
+        if((ti = rtw_find_tag(UCCA_Priority, tags)))
         {
             *((SIPTR *) ti->ti_Data) = 0;
             count++;
         }
-        if((ti = rtwFindTag(UCCA_Description, tags)))
+        if((ti = rtw_find_tag(UCCA_Description, tags)))
         {
             *((STRPTR *) ti->ti_Data) = "Realtek RTL8822BU 802.11ac WLAN (SANA-II)";
             count++;
         }
-        if((ti = rtwFindTag(UCCA_HasClassCfgGUI, tags)))
+        if((ti = rtw_find_tag(UCCA_HasClassCfgGUI, tags)))
         {
             *((IPTR *) ti->ti_Data) = FALSE;
             count++;
         }
-        if((ti = rtwFindTag(UCCA_HasBindingCfgGUI, tags)))
+        if((ti = rtw_find_tag(UCCA_HasBindingCfgGUI, tags)))
         {
             *((IPTR *) ti->ti_Data) = FALSE;
             count++;
         }
-        if((ti = rtwFindTag(UCCA_AfterDOSRestart, tags)))
+        if((ti = rtw_find_tag(UCCA_AfterDOSRestart, tags)))
         {
             *((IPTR *) ti->ti_Data) = FALSE;
             count++;
         }
-        if((ti = rtwFindTag(UCCA_UsingDefaultCfg, tags)))
+        if((ti = rtw_find_tag(UCCA_UsingDefaultCfg, tags)))
         {
             *((IPTR *) ti->ti_Data) = TRUE;
             count++;
@@ -485,7 +522,7 @@ AROS_LH3(LONG, usbGetAttrsA,
     }
     else if(type == UGA_BINDING)
     {
-        if((ti = rtwFindTag(UCBA_UsingDefaultCfg, tags)))
+        if((ti = rtw_find_tag(UCBA_UsingDefaultCfg, tags)))
         {
             *((IPTR *) ti->ti_Data) = TRUE;
             count++;

@@ -12,7 +12,11 @@
 #include <devices/newstyle.h>
 #include <devices/sana2wireless.h>
 
-#define ETH_MTU 1500
+/* amiga.lib (the SDK include path hides its prototype) */
+extern ULONG CallHookPkt(struct Hook *hook, APTR object, APTR message);
+
+#define ETH_MTU   1500
+#define ETH_HLEN  14
 
 /* ------------------------------------------------------------------ */
 /* Device vectors                                                      */
@@ -63,10 +67,27 @@ static void devOpen(register struct IOSana2Req *ioreq __asm("a1"),
             ioreq->ios2_Req.io_Unit = &found->ru_Unit;
             ioreq->ios2_Req.io_Message.mn_Node.ln_Type = NT_REPLYMSG;
             ioreq->ios2_Req.io_Error = 0;
-            /* no buffer management needed yet: we never copy packet data */
-            ioreq->ios2_BufferManagement = NULL;
         }
         Permit();
+
+        if(found)
+        {
+            /* buffer management tags; without them the opener can't read */
+            struct TagItem *tags = (struct TagItem *) ioreq->ios2_BufferManagement, *ti;
+            struct RtwBufMan *bm = NULL;
+
+            if(tags && (bm = AllocVec(sizeof(*bm), MEMF_PUBLIC|MEMF_CLEAR)))
+            {
+                if((ti = rtw_find_tag(S2_CopyToBuff, tags)))   bm->bm_CopyToBuf = (APTR) ti->ti_Data;
+                if((ti = rtw_find_tag(S2_CopyFromBuff, tags))) bm->bm_CopyFromBuf = (APTR) ti->ti_Data;
+                if((ti = rtw_find_tag(S2_PacketFilter, tags))) bm->bm_PacketFilter = (struct Hook *) ti->ti_Data;
+                NewList(&bm->bm_RxQueue);
+                Forbid();
+                AddTail(&found->ru_BufManList, &bm->bm_Node);
+                Permit();
+            }
+            ioreq->ios2_BufferManagement = bm;
+        }
     }
 
     if(ioreq->ios2_Req.io_Error)
@@ -81,11 +102,29 @@ static BPTR devClose(register struct IOSana2Req *ioreq __asm("a1"),
                      register struct RtwDevBase *base __asm("a6"))
 {
     struct Unit *unit = ioreq->ios2_Req.io_Unit;
+    struct RtwBufMan *bm = ioreq->ios2_BufferManagement;
+    struct IOSana2Req *io;
 
     Forbid();
     if(unit && unit != (APTR) -1 && unit->unit_OpenCnt)
         unit->unit_OpenCnt--;
+    if(bm)
+    {
+        /* reads the opener left behind */
+        while((io = (struct IOSana2Req *) RemHead(&bm->bm_RxQueue)))
+        {
+            io->ios2_Req.io_Error = IOERR_ABORTED;
+            io->ios2_WireError = S2WERR_GENERIC_ERROR;
+            ReplyMsg(&io->ios2_Req.io_Message);
+        }
+        Remove(&bm->bm_Node);
+    }
     Permit();
+    if(bm)
+    {
+        FreeVec(bm);
+        ioreq->ios2_BufferManagement = NULL;
+    }
 
     ioreq->ios2_Req.io_Unit = (APTR) -1;
     ioreq->ios2_Req.io_Device = (APTR) -1;
@@ -129,22 +168,33 @@ static void devBeginIO(register struct IOSana2Req *ioreq __asm("a1"),
         ReplyMsg(&ioreq->ios2_Req.io_Message);
 }
 
+static BOOL in_list(struct List *l, struct IOSana2Req *io)
+{
+    struct Node *n;
+
+    for(n = l->lh_Head; n->ln_Succ; n = n->ln_Succ)
+        if(n == &io->ios2_Req.io_Message.mn_Node)
+            return TRUE;
+    return FALSE;
+}
+
 static LONG devAbortIO(register struct IOSana2Req *ioreq __asm("a1"),
                        register struct RtwDevBase *base __asm("a6"))
 {
     struct RtwUnit *u = (struct RtwUnit *) ioreq->ios2_Req.io_Unit;
-    struct Node *n;
+    struct RtwBufMan *bm;
     BOOL found = FALSE;
 
     Forbid();
     if(ioreq->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE)
     {
-        /* still queued on the unit port, or parked in the read list */
-        for(n = u->ru_Unit.unit_MsgPort.mp_MsgList.lh_Head; n->ln_Succ; n = n->ln_Succ)
-            if(n == &ioreq->ios2_Req.io_Message.mn_Node) { found = TRUE; break; }
-        if(!found)
-            for(n = u->ru_ReadList.lh_Head; n->ln_Succ; n = n->ln_Succ)
-                if(n == &ioreq->ios2_Req.io_Message.mn_Node) { found = TRUE; break; }
+        /* still queued on the unit port, or parked in a read list */
+        found = in_list(&u->ru_Unit.unit_MsgPort.mp_MsgList, ioreq) ||
+                in_list(&u->ru_OrphanList, ioreq);
+        for(bm = (struct RtwBufMan *) u->ru_BufManList.lh_Head;
+            !found && bm->bm_Node.ln_Succ;
+            bm = (struct RtwBufMan *) bm->bm_Node.ln_Succ)
+            found = in_list(&bm->bm_RxQueue, ioreq);
         if(found)
         {
             Remove(&ioreq->ios2_Req.io_Message.mn_Node);
@@ -345,17 +395,27 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
     {
         case CMD_READ:
         case S2_READORPHAN:
+        {
+            struct RtwBufMan *bm = io->ios2_BufferManagement;
+
             if(!u->ru_Online)
             {
                 set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
                 break;
             }
-            /* no data path yet: park until aborted/flushed */
+            if(!bm || !bm->bm_CopyToBuf)
+            {
+                set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
+                break;
+            }
+            /* parked until a matching frame arrives (rtw_rx_deliver) */
             Forbid();
-            AddTail(&u->ru_ReadList, &io->ios2_Req.io_Message.mn_Node);
+            AddTail(io->ios2_Req.io_Command == CMD_READ ? &bm->bm_RxQueue : &u->ru_OrphanList,
+                    &io->ios2_Req.io_Message.mn_Node);
             Permit();
             reply = FALSE;
             break;
+        }
 
         case CMD_WRITE:
         case S2_MULTICAST:
@@ -417,7 +477,9 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
 
         case S2_GETGLOBALSTATS:
             if(io->ios2_StatData)
-                memset(io->ios2_StatData, 0, sizeof(struct Sana2DeviceStats));
+                CopyMem(&u->ru_Stats, io->ios2_StatData, sizeof(struct Sana2DeviceStats));
+            else
+                set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
             break;
 
         case S2_ONEVENT:
@@ -442,17 +504,132 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
         ReplyMsg(&io->ios2_Req.io_Message);
 }
 
-/* reply all parked reads */
-void rtw_dev_abort_all(struct RtwUnit *u, BYTE error)
+static void abort_list(struct List *l, BYTE error)
 {
     struct IOSana2Req *io;
 
-    Forbid();
-    while((io = (struct IOSana2Req *) RemHead(&u->ru_ReadList)))
+    while((io = (struct IOSana2Req *) RemHead(l)))
     {
         io->ios2_Req.io_Error = error;
         io->ios2_WireError = S2WERR_GENERIC_ERROR;
         ReplyMsg(&io->ios2_Req.io_Message);
     }
+}
+
+/* reply all parked reads */
+void rtw_dev_abort_all(struct RtwUnit *u, BYTE error)
+{
+    struct RtwBufMan *bm;
+
+    Forbid();
+    for(bm = (struct RtwBufMan *) u->ru_BufManList.lh_Head; bm->bm_Node.ln_Succ;
+        bm = (struct RtwBufMan *) bm->bm_Node.ln_Succ)
+        abort_list(&bm->bm_RxQueue, error);
+    abort_list(&u->ru_OrphanList, error);
     Permit();
+}
+
+/* ------------------------------------------------------------------ */
+/* Receive delivery                                                    */
+
+/* SANA-II buffer management call: BOOL fn(to:a0, from:a1, n:d0) */
+static BOOL call_copy(APTR fn, APTR to, APTR from, ULONG n)
+{
+    register APTR  a0 __asm("a0") = to;
+    register APTR  a1 __asm("a1") = from;
+    register ULONG d0 __asm("d0") = n;
+
+    __asm volatile("jsr (%3)"
+                   : "+r" (d0), "+r" (a0), "+r" (a1)
+                   : "a" (fn)
+                   : "d1", "cc", "memory");
+    return d0 != 0;
+}
+
+/* Fill one read request from an Ethernet frame and reply it.
+   FALSE if its packet filter rejected the frame (request stays queued). */
+static BOOL read_ioreq(struct RtwUnit *u, struct IOSana2Req *io, UBYTE *eth, ULONG len, BOOL filter)
+{
+    struct RtwBufMan *bm = io->ios2_BufferManagement;
+    UBYTE *data;
+    ULONG dlen;
+
+    if(io->ios2_Req.io_Flags & SANA2IOF_RAW)
+    {
+        /* raw readers expect the FCS length included (ShapeShifter);
+           the 4 bytes after the frame are the 802.11 FCS, still in the buffer */
+        data = eth;
+        dlen = len + 4;
+    } else {
+        data = eth + ETH_HLEN;
+        dlen = len - ETH_HLEN;
+    }
+
+    io->ios2_PacketType = ((ULONG) eth[12] << 8) | eth[13];
+    memset(io->ios2_SrcAddr, 0, SANA2_MAX_ADDR_BYTES);
+    memset(io->ios2_DstAddr, 0, SANA2_MAX_ADDR_BYTES);
+    CopyMem(eth + 6, io->ios2_SrcAddr, 6);
+    CopyMem(eth, io->ios2_DstAddr, 6);
+    io->ios2_DataLength = dlen;
+
+    if(filter && bm->bm_PacketFilter && !CallHookPkt(bm->bm_PacketFilter, io, data))
+        return FALSE;
+
+    io->ios2_Req.io_Flags &= ~(SANA2IOF_BCAST | SANA2IOF_MCAST);
+    if(eth[0] & 1)
+    {
+        static const UBYTE bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+        io->ios2_Req.io_Flags |= memcmp(eth, bcast, 6) ? SANA2IOF_MCAST : SANA2IOF_BCAST;
+    }
+
+    if(!call_copy(bm->bm_CopyToBuf, io->ios2_Data, data, dlen))
+    {
+        io->ios2_DataLength = 0;
+        set_err(io, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+    }
+    Remove(&io->ios2_Req.io_Message.mn_Node);
+    ReplyMsg(&io->ios2_Req.io_Message);
+    return TRUE;
+}
+
+/* Offer an Ethernet frame (header + data) to every opener's first matching
+   CMD_READ (SANA-II V2: every opener gets a copy), else to one orphan read. */
+void rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len)
+{
+    struct RtwBufMan *bm;
+    struct IOSana2Req *io, *next;
+    UWORD type = ((UWORD) eth[12] << 8) | eth[13];
+    BOOL taken = FALSE;
+
+    if(len < ETH_HLEN || !u->ru_Online)
+        return;
+    u->ru_Stats.PacketsReceived++;
+
+    Forbid();
+    for(bm = (struct RtwBufMan *) u->ru_BufManList.lh_Head; bm->bm_Node.ln_Succ;
+        bm = (struct RtwBufMan *) bm->bm_Node.ln_Succ)
+    {
+        for(io = (struct IOSana2Req *) bm->bm_RxQueue.lh_Head;
+            (next = (struct IOSana2Req *) io->ios2_Req.io_Message.mn_Node.ln_Succ);
+            io = next)
+        {
+            /* 802.3 frames (length field) match any 802.3 type request */
+            if(io->ios2_PacketType == type ||
+               (type <= ETH_MTU && io->ios2_PacketType <= ETH_MTU))
+            {
+                if(read_ioreq(u, io, eth, len, TRUE))
+                    taken = TRUE;
+                break;
+            }
+        }
+    }
+    if(!taken && (io = (struct IOSana2Req *) u->ru_OrphanList.lh_Head)->ios2_Req.io_Message.mn_Node.ln_Succ)
+    {
+        read_ioreq(u, io, eth, len, FALSE);
+        taken = TRUE;
+    }
+    Permit();
+
+    if(!taken)
+        u->ru_Stats.UnknownTypesReceived++;
 }

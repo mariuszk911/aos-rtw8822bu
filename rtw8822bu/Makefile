@@ -14,7 +14,7 @@ NAME  := rtw8822bu
 BUILD := build
 GEN   := $(BUILD)/generated
 OBJ   := $(BUILD)/obj
-SRCS  := class dev hal_usb mac fw macinit phy channel h2c scan tables_8822b efuse probe
+SRCS  := class dev hal_usb mac fw macinit phy channel h2c scan rx tables_8822b efuse probe
 
 CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
 	-Wall -Wno-pointer-sign -Wno-unused-function -Wno-int-conversion \

@@ -14,6 +14,7 @@
 #include <exec/devices.h>
 #include <exec/io.h>
 #include <devices/sana2.h>
+#include <utility/hooks.h>
 
 struct PsdDevice;
 struct PsdPipe;
@@ -34,6 +35,19 @@ struct RtwDevBase
 };
 
 #define RTW_DEVNAME "rtw8822bu.device"
+
+/* per-opener buffer management (SANA-II V2/V3 tags from OpenDevice) */
+struct RtwBufMan
+{
+    struct Node bm_Node;
+    APTR        bm_CopyFromBuf;   /* BOOL (*)(to:a0, from:a1, n:d0) */
+    APTR        bm_CopyToBuf;
+    struct Hook *bm_PacketFilter;
+    struct List bm_RxQueue;       /* pending CMD_READ requests */
+};
+
+/* bulk IN transfers kept pending at all times (rtw88 uses 4 URBs) */
+#define RTW_RX_XFERS 2
 
 /* one scan result */
 #define RTW_MAX_NETS 48
@@ -65,7 +79,9 @@ struct RtwUnit
     struct RtwFifo     ru_Fifo;
     ULONG              ru_UnitNo;
     char               ru_DevIDString[128];
-    struct List        ru_ReadList; /* pending CMD_READ requests */
+    struct List        ru_BufManList; /* struct RtwBufMan, one per opener */
+    struct List        ru_OrphanList; /* pending S2_READORPHAN requests */
+    struct Sana2DeviceStats ru_Stats;
     BOOL               ru_Online;
     BOOL               ru_Configured;
     BOOL               ru_ChipUp;
@@ -130,8 +146,24 @@ struct RtwUnit
     UBYTE              ru_H2CBox;       /* next H2C mailbox */
     UWORD              ru_H2CSeq;       /* H2C packet sequence */
     struct PsdEndpoint *ru_EPIn;
-    struct PsdPipe    *ru_EPInPipe;
-    UBYTE             *ru_RxBuf;        /* RTW_RXBUF_SIZE bytes */
+
+    /* receive path (rx.c) */
+    struct PsdPipe    *ru_RxPipe[RTW_RX_XFERS];
+    UBYTE             *ru_RxBuf[RTW_RX_XFERS];  /* RTW_RXBUF_SIZE bytes each */
+    BOOL               ru_RxPending[RTW_RX_XFERS];
+    BOOL               ru_RxRunning;
+    UWORD              ru_RxErrRun;     /* consecutive bulk IN errors */
+    ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
+    ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
+    UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
+
+    /* station state */
+    BOOL               ru_Associated;   /* data frames from ru_Bssid are delivered */
+    UBYTE              ru_Bssid[6];
+
+    /* scan state (scan.c) */
+    BOOL               ru_Scanning;
+    const char        *ru_ScanSsid;     /* SSID filter or NULL */
 };
 
 /* error codes used by the chip layer */
@@ -197,12 +229,25 @@ void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
 
 /* scan.c */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
+void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
+
+/* rx.c */
+BOOL  rtw_rx_start(struct RtwUnit *u);
+void  rtw_rx_stop(struct RtwUnit *u);
+BOOL  rtw_rx_complete(struct RtwUnit *u, struct PsdPipe *pp);
+ULONG rtw_rx_poll(struct RtwUnit *u);
+void  rtw_rx_reset_seq(struct RtwUnit *u);
+void  rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable);
+void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 
 /* dev.c */
 struct RtwDevBase *rtw_dev_create(struct RtwBase *nh);
 void rtw_dev_remove(struct RtwBase *nh);
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *ioreq);
 void rtw_dev_abort_all(struct RtwUnit *u, BYTE error);
+
+/* class.c */
+struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti);
 
 /* macinit.c */
 LONG rtw_mac_init(struct RtwUnit *u);

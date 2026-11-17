@@ -26,7 +26,10 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
 5. [x] SANA-II device skeleton: open/close/BeginIO/AbortIO, DEVICEQUERY, GETSTATIONADDRESS,
        CONFIGINTERFACE, ONLINE/OFFLINE, NSCMD_DEVICEQUERY; units survive unplug
    [ ] Scan without blocking the unit; S2_ONEVENT
-   [ ] Open-network association, RX/TX data path for Roadshow
+   [x] RX data path: bulk IN always pending in the unit task, RX aggregation,
+       802.11 → Ethernet, CMD_READ/S2_READORPHAN with buffer management (untested
+       until association works)
+   [ ] Open-network association, TX data path for Roadshow
 6. [ ] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP)
 
 ## Tools
