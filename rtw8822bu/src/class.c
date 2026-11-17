@@ -246,7 +246,11 @@ AROS_UFH0(void, rtwUnitTask)
             if(u->ru_ChipUp)
             {
                 rtw_sta_port_init(u);
+                                /* USB RX aggregation stays off (chip default) until it has
+                   been tested on its own; build with -DRTW_RX_AGG to try */
+#ifdef RTW_RX_AGG
                 rtw_usb_rx_agg(u, TRUE);
+#endif
                 if(!rtw_rx_start(u))
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
             }

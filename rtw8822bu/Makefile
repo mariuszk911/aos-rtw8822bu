@@ -25,7 +25,7 @@ CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
 	-I$(POSEIDON_SDK)/build/sdk/include \
 	-Isrc -Iinclude \
 	-idirafter $(MUI_SDK)/include \
-	-DLC_LIBDEFS_FILE=\"$(abspath $(GEN)/$(NAME)_libdefs.h)\"
+	-DLC_LIBDEFS_FILE=\"$(abspath $(GEN)/$(NAME)_libdefs.h)\" $(EXTRA_CFLAGS)
 
 LIBDEFS := $(GEN)/$(NAME)_libdefs.h
 OBJS    := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS))) $(OBJ)/class_startup.o $(OBJ)/debug_stubs.o

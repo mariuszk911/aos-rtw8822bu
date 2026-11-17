@@ -37,7 +37,9 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
 ## Tools
 
 - `RtwReload` (Amiga): swap only this class in Poseidon and rescan. `REMOVE` just unloads.
-- `RtwLog` (Amiga): print this class's log lines; `FLUSH` clears the log, `ALL` shows every class.
+- `RtwLog` (Amiga): print this class's log lines since the last mark; `MARK` adds a mark
+  (it never deletes entries: Trident keeps pointers to them), `ALL` shows every class,
+  `FULL` ignores marks.
   Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
 - `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.

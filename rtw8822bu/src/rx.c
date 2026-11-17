@@ -195,9 +195,20 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
         ULONG offset   = RX_DESC_SZ + drv_info + shift;
         ULONG total    = offset + pkt_len;
 
-        if(pkt_len == 0 || d + total > buf + len)
+        /* The BCM2711 xHCI driver of Poseidon 6.2 can report a longer
+           transfer than was received; the rest of the buffer is then
+           whatever was there before. A zero-length descriptor ends it. */
+        if(pkt_len == 0)
         {
-            u->ru_RxBad++;
+            u->ru_RxShort++;
+            break;
+        }
+        if(d + total > buf + len)
+        {
+            if(++u->ru_RxBad <= 6)
+                psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                               "RX bad desc at %ld/%ld: w0=%08lx w2=%08lx total=%ld",
+                               (ULONG) (d - buf), len, w0, w2, total);
             break;
         }
         if(w2 & BIT(28))

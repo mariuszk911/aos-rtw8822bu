@@ -1,9 +1,13 @@
 /*
- * RtwLog - print Poseidon error log entries, by default only rtw8822bu.class ones.
- * Unlike PsdErrorlog it takes only a read lock unless FLUSH is given, prints
- * with FPuts (no format parsing of message text) and truncates long lines.
+ * RtwLog - print Poseidon error log entries, by default only rtw8822bu.class ones
+ * written after the last mark. Takes only a read lock, prints with FPuts (no
+ * format parsing of message text) and truncates long lines.
  *
- * Template: ALL/S,FLUSH/S
+ * MARK (or the old FLUSH) adds a mark entry instead of deleting the log:
+ * Trident's message log keeps pointers to the entries, so freeing them
+ * behind its back leaves it showing (and reading) freed memory.
+ *
+ * Template: ALL/S,MARK=FLUSH/S,FULL/S
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -16,6 +20,7 @@
 const char version[] __attribute__((used)) = "$VER: RtwLog 0.1 (17.11.2026)";
 
 #define MAXLINE 240
+#define MARKTEXT "---- RtwLog mark ----"
 
 int main(void)
 {
@@ -23,14 +28,15 @@ int main(void)
     struct List *errmsgs;
     struct Node *pem;
     struct RDArgs *rda;
-    IPTR args[2] = { 0, 0 };
+    IPTR args[3] = { 0, 0, 0 };
     IPTR level;
     STRPTR origin, errstr;
     char line[MAXLINE + 2];
     BPTR out = Output();
     ULONG n;
+    struct Node *start;
 
-    if(!(rda = ReadArgs("ALL/S,FLUSH/S", (LONG *) args, NULL)))
+    if(!(rda = ReadArgs("ALL/S,MARK=FLUSH/S,FULL/S", (LONG *) args, NULL)))
     {
         PrintFault(IoErr(), "RtwLog");
         return RETURN_FAIL;
@@ -43,7 +49,21 @@ int main(void)
 
     psdLockReadPBase();
     psdGetAttrs(PGA_STACK, NULL, PA_ErrorMsgList, &errmsgs, TAG_END);
-    for(pem = errmsgs->lh_Head; pem->ln_Succ; pem = pem->ln_Succ)
+
+    /* start after the last mark unless FULL */
+    start = errmsgs->lh_Head;
+    if(!args[2])
+    {
+        for(pem = errmsgs->lh_Head; pem->ln_Succ; pem = pem->ln_Succ)
+        {
+            errstr = NULL;
+            psdGetAttrs(PGA_ERRORMSG, pem, EMA_Msg, &errstr, TAG_END);
+            if(errstr && !strcmp(errstr, MARKTEXT))
+                start = pem->ln_Succ;
+        }
+    }
+
+    for(pem = start; pem->ln_Succ; pem = pem->ln_Succ)
     {
         level = 0; origin = NULL; errstr = NULL;
         psdGetAttrs(PGA_ERRORMSG, pem,
@@ -78,11 +98,8 @@ int main(void)
 
     if(args[1])
     {
-        psdLockWritePBase();
-        while(errmsgs->lh_Head->ln_Succ)
-            psdRemErrorMsg(errmsgs->lh_Head);
-        psdUnlockPBase();
-        FPuts(out, "Log flushed.\n");
+        psdAddErrorMsg(RETURN_OK, "rtw8822bu.class", MARKTEXT);
+        FPuts(out, "Log marked.\n");
     }
 
     CloseLibrary(ps);

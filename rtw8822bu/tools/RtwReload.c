@@ -65,8 +65,16 @@ int main(void)
         if(lib->lib_OpenCnt == 0)
         {
             RemLibrary(lib);
+            /* the class may refuse its expunge (device still open) */
+            lib = (struct Library *) FindName(&SysBase->LibList, CLASSNAME);
             Permit();
-            PutStr("Flushed old " CLASSNAME " from memory.\n");
+            if(lib)
+            {
+                PutStr("Old " CLASSNAME " refused to expunge, still in memory!\n");
+                rc = RETURN_WARN;
+            } else {
+                PutStr("Flushed old " CLASSNAME " from memory.\n");
+            }
         } else {
             Permit();
             Printf("Old " CLASSNAME " still open (%ld), not flushed!\n", (LONG) lib->lib_OpenCnt);

@@ -46,8 +46,11 @@ struct RtwBufMan
     struct List bm_RxQueue;       /* pending CMD_READ requests */
 };
 
-/* bulk IN transfers kept pending at all times (rtw88 uses 4 URBs) */
-#define RTW_RX_XFERS 2
+/* bulk IN transfers kept pending at all times (rtw88 uses 4 URBs). One
+   until more than one is shown to be safe on Poseidon's xHCI driver. */
+#ifndef RTW_RX_XFERS
+#define RTW_RX_XFERS 1
+#endif
 
 /* one scan result */
 #define RTW_MAX_NETS 48
@@ -166,6 +169,7 @@ struct RtwUnit
     UWORD              ru_RxErrRun;     /* consecutive bulk IN errors */
     ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
+    ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
     /* station state (station.c) */
