@@ -1,0 +1,226 @@
+#ifndef RTW_H
+#define RTW_H
+
+/*
+ * rtw8822bu.class - Poseidon class + SANA-II driver for Realtek RTL8822BU
+ * Chip logic ported from Linux rtw88 (GPL-2.0 OR BSD-3-Clause).
+ */
+
+#include <exec/types.h>
+#include <exec/libraries.h>
+#include <exec/lists.h>
+#include <exec/ports.h>
+#include <exec/tasks.h>
+#include <exec/devices.h>
+#include <exec/io.h>
+#include <devices/sana2.h>
+
+struct PsdDevice;
+struct PsdPipe;
+
+struct RtwDevBase;
+
+struct RtwBase
+{
+    struct Library     rb_Library;
+    struct List        rb_Units;    /* list of struct RtwUnit (via ru_Unit.unit_MsgPort.mp_Node) */
+    struct RtwDevBase *rb_DevBase;  /* rtw8822bu.device */
+};
+
+struct RtwDevBase
+{
+    struct Library     db_Library;
+    struct RtwBase    *db_ClsBase;
+};
+
+#define RTW_DEVNAME "rtw8822bu.device"
+
+/* one scan result */
+#define RTW_MAX_NETS 48
+#define RTW_MAX_IES  384
+struct RtwNet
+{
+    UBYTE bssid[6];
+    UBYTE ssid_len;
+    char  ssid[33];
+    UBYTE channel;
+    BYTE  dbm;
+    UWORD capab;
+    UWORD beacon_int;
+    UWORD count;
+    UWORD ie_len;
+    UBYTE ies[RTW_MAX_IES];
+};
+
+struct RtwFifo
+{
+    UWORD rsvd_drv_pg_num, txff_pg_num, rsvd_pg_num, acq_pg_num, rsvd_boundary;
+    UWORD rsvd_csibuf_addr, rsvd_fw_txbuf_addr, rsvd_cpu_instr_addr;
+    UWORD rsvd_h2cq_addr, rsvd_h2c_sta_info_addr, rsvd_h2c_info_addr, rsvd_drv_addr;
+};
+
+struct RtwUnit
+{
+    struct Unit        ru_Unit;     /* must be first: io_Unit points here */
+    struct RtwFifo     ru_Fifo;
+    ULONG              ru_UnitNo;
+    char               ru_DevIDString[128];
+    struct List        ru_ReadList; /* pending CMD_READ requests */
+    BOOL               ru_Online;
+    BOOL               ru_Configured;
+    BOOL               ru_ChipUp;
+    UBYTE              ru_CurAddr[6];
+    struct RtwNet     *ru_Nets;     /* RTW_MAX_NETS entries */
+    ULONG              ru_NumNets;
+    struct RtwBase    *ru_Base;
+    struct PsdDevice  *ru_Device;
+    struct Library    *ru_PsdBase;  /* poseidon.library, opened by unit task */
+    struct Task       *ru_Task;     /* unit task, NULL when not running */
+    struct Task       *ru_ReadySigTask;
+    BYTE               ru_ReadySignal;
+    struct MsgPort    *ru_TaskMsgPort;
+    struct PsdPipe    *ru_EP0Pipe;
+    UBYTE             *ru_CtrlBuf;  /* small DMA-safe buffer for vendor requests */
+    struct PsdEndpoint *ru_EPOut[3];/* bulk OUT endpoints in descriptor order */
+    struct PsdPipe    *ru_EPOutPipe[3];
+    UBYTE              ru_NumOut;
+    UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes */
+
+    /* firmware image (loaded once from disk) */
+    UBYTE             *ru_Fw;
+    ULONG              ru_FwSize;
+    UWORD              ru_FwVersion;
+    UBYTE              ru_FwSubVersion;
+    UBYTE              ru_FwSubIndex;
+    BOOL               ru_FwRunning;
+    UWORD              ru_VendorID;
+    UWORD              ru_ProductID;
+    ULONG              ru_RegErrors;
+
+    /* chip info */
+    ULONG              ru_ChipVersion;  /* REG_SYS_CFG1 */
+    UBYTE              ru_CutVersion;
+    UBYTE              ru_RfPaths;
+    BOOL               ru_MpChip;
+    BOOL               ru_PowerOn;
+
+    /* efuse */
+    UBYTE             *ru_EfuseMap;     /* logical map, RTW8822B_LOG_EFUSE bytes */
+    UBYTE              ru_MacAddr[6];
+    UBYTE              ru_RfeOption;
+    UBYTE              ru_RfBoardOption;
+    UBYTE              ru_XtalCap;
+    UBYTE              ru_ChannelPlan;
+    UBYTE              ru_CountryCode[2];
+    UBYTE              ru_PaType;
+    UBYTE              ru_LnaType2g;
+    UBYTE              ru_LnaType5g;
+    UBYTE              ru_BtSetting;
+    UBYTE              ru_ThermalMeter;
+    UBYTE              ru_UsbModeSwitch;
+    UBYTE              ru_HwFeature[13]; /* C2H HW feature report */
+    BOOL               ru_HwFeatureValid;
+
+    /* PHY state */
+    UBYTE              ru_AntennaTx;    /* BB_PATH_* */
+    UBYTE              ru_AntennaRx;
+    UBYTE              ru_Channel;      /* current channel, 0 = not set */
+    UBYTE              ru_DefaultOfdmIndex;
+    UBYTE              ru_IgiInit;
+    UBYTE              ru_H2CBox;       /* next H2C mailbox */
+    UWORD              ru_H2CSeq;       /* H2C packet sequence */
+    struct PsdEndpoint *ru_EPIn;
+    struct PsdPipe    *ru_EPInPipe;
+    UBYTE             *ru_RxBuf;        /* RTW_RXBUF_SIZE bytes */
+};
+
+/* error codes used by the chip layer */
+#define RTW_OK        0
+#define RTW_EBUSY    -16
+#define RTW_EINVAL   -22
+#define RTW_ENOMEM   -12
+#define RTW_EALREADY -114
+
+/* hal_usb.c */
+ULONG rtw_read(struct RtwUnit *u, ULONG addr, UWORD len);
+void  rtw_write(struct RtwUnit *u, ULONG addr, ULONG val, UWORD len);
+#define rtw_read8(u,a)     ((UBYTE) rtw_read((u),(a),1))
+#define rtw_read16(u,a)    ((UWORD) rtw_read((u),(a),2))
+#define rtw_read32(u,a)    ((ULONG) rtw_read((u),(a),4))
+#define rtw_write8(u,a,v)  rtw_write((u),(a),(v),1)
+#define rtw_write16(u,a,v) rtw_write((u),(a),(v),2)
+#define rtw_write32(u,a,v) rtw_write((u),(a),(v),4)
+
+static inline void rtw_write32_mask(struct RtwUnit *u, ULONG addr, ULONG mask, ULONG data)
+{
+    ULONG shift = 0, v;
+    while(mask && !((mask >> shift) & 1)) shift++;
+    v = rtw_read32(u, addr);
+    rtw_write32(u, addr, (v & ~mask) | ((data << shift) & mask));
+}
+#define rtw_write8_set(u,a,b)  rtw_write8((u),(a), rtw_read8((u),(a)) | (b))
+#define rtw_write8_clr(u,a,b)  rtw_write8((u),(a), rtw_read8((u),(a)) & ~(b))
+#define rtw_write32_set(u,a,b) rtw_write32((u),(a), rtw_read32((u),(a)) | (b))
+#define rtw_write32_clr(u,a,b) rtw_write32((u),(a), rtw_read32((u),(a)) & ~(b))
+
+/* mac.c */
+LONG rtw_mac_power_on(struct RtwUnit *u);
+void rtw_mac_power_off(struct RtwUnit *u);
+void rtw_delay_us(struct RtwUnit *u, ULONG us);
+
+/* hal_usb.c */
+#define RTW_TXBUF_SIZE 8192
+#define RTW_RXBUF_SIZE 32768
+BOOL rtw_check_hw_ready(struct RtwUnit *u, ULONG addr, ULONG mask, ULONG target);
+LONG rtw_usb_write_data(struct RtwUnit *u, UBYTE qsel, UBYTE offset, BOOL ls,
+                        const UBYTE *buf, ULONG size);
+LONG rtw_usb_write_data_rsvd_page(struct RtwUnit *u, const UBYTE *buf, ULONG size);
+
+/* fw.c */
+#define RTW_FW_PATH "DEVS:Firmware/rtw8822b_fw.bin"
+LONG rtw_load_firmware_file(struct RtwUnit *u);
+LONG rtw_download_firmware(struct RtwUnit *u);
+
+/* fw.c (LTE coex indirect registers) */
+BOOL ltecoex_read_reg(struct RtwUnit *u, UWORD offset, ULONG *val);
+BOOL ltecoex_reg_write(struct RtwUnit *u, UWORD offset, ULONG value);
+
+/* h2c.c */
+LONG rtw_h2c_mailbox(struct RtwUnit *u, ULONG w0, ULONG w1);
+void rtw_fw_send_general_info(struct RtwUnit *u);
+void rtw_fw_send_phydm_info(struct RtwUnit *u);
+void rtw_coex_wifi_only_init(struct RtwUnit *u);
+void rtw_core_start_cfg(struct RtwUnit *u);
+
+/* channel.c */
+void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
+
+/* scan.c */
+LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
+
+/* dev.c */
+struct RtwDevBase *rtw_dev_create(struct RtwBase *nh);
+void rtw_dev_remove(struct RtwBase *nh);
+void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *ioreq);
+void rtw_dev_abort_all(struct RtwUnit *u, BYTE error);
+
+/* macinit.c */
+LONG rtw_mac_init(struct RtwUnit *u);
+
+/* phy.c */
+ULONG rtw_read32_mask(struct RtwUnit *u, ULONG addr, ULONG mask);
+ULONG rtw_read_rf(struct RtwUnit *u, UBYTE path, ULONG addr, ULONG mask);
+BOOL  rtw_write_rf(struct RtwUnit *u, UBYTE path, ULONG addr, ULONG mask, ULONG data);
+LONG  rtw_phy_set_param(struct RtwUnit *u);
+
+/* efuse.c */
+LONG rtw_parse_efuse_map(struct RtwUnit *u);
+void rtw_read_hw_feature(struct RtwUnit *u);
+
+/* probe.c */
+BOOL rtw_probe_chip(struct RtwUnit *u);
+void rtw_log_hex(struct RtwUnit *u, const char *title, const UBYTE *data, ULONG offset, ULONG len);
+
+extern const char rtw_libname[];
+
+#endif /* RTW_H */

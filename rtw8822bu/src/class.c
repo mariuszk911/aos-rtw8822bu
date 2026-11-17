@@ -1,0 +1,535 @@
+/*
+ * rtw8822bu.class - Poseidon class glue: library init, device binding,
+ * per-unit task. Structure follows Chris Hodges' asixeth.class.
+ */
+
+#include "common.h"
+#include "rtw.h"
+
+const char rtw_libname[] = MOD_NAME_STRING;
+
+struct AutoBindData
+{
+    UWORD abd_VendID;
+    UWORD abd_ProdID;
+};
+
+/* IDs from Linux rtw88/rtw8822bu.c */
+static const struct AutoBindData ClassBinds[] =
+{
+    { 0x0bda, 0xb812 }, { 0x0bda, 0xb82c }, { 0x0bda, 0x2102 },
+    { 0x7392, 0xb822 }, /* Edimax EW-7822ULC */
+    { 0x7392, 0xc822 }, { 0x7392, 0xd822 }, { 0x7392, 0xe822 }, { 0x7392, 0xf822 },
+    { 0x0bda, 0xb81a },
+    { 0x0b05, 0x1841 }, { 0x0b05, 0x184c }, { 0x0b05, 0x19aa },
+    { 0x0b05, 0x1870 }, { 0x0b05, 0x1874 },
+    { 0x2001, 0x331e }, { 0x2001, 0x331c }, { 0x2001, 0x331f }, { 0x2001, 0x3322 },
+    { 0x13b1, 0x0043 }, { 0x13b1, 0x0045 },
+    { 0x2357, 0x012d }, { 0x2357, 0x0138 }, { 0x2357, 0x0115 },
+    { 0x2357, 0x012e }, { 0x2357, 0x0116 }, { 0x2357, 0x0117 },
+    { 0x0846, 0x9055 }, { 0x0e66, 0x0025 }, { 0x04ca, 0x8602 },
+    { 0x20f4, 0x808a }, { 0x20f4, 0x805a }, { 0x056e, 0x4011 },
+    { 0x2c4e, 0x0107 }, { 0x2c4e, 0x010a },
+    { 0x0411, 0x03d1 }, { 0x0411, 0x03d0 },
+    { 0, 0 }
+};
+
+/* ------------------------------------------------------------------ */
+/* Library init                                                        */
+
+static int libInit(LIBBASETYPEPTR nh)
+{
+    NewList(&nh->rb_Units);
+    if(!(nh->rb_DevBase = rtw_dev_create(nh)))
+        return FALSE;
+    /* the class keeps the device open so it is not expunged under us */
+    nh->rb_DevBase->db_Library.lib_OpenCnt++;
+    return TRUE;
+}
+
+static int libExpunge(LIBBASETYPEPTR nh)
+{
+    struct RtwUnit *u;
+
+    /* refuse while the device is open by someone else or a unit task runs */
+    if(nh->rb_DevBase && nh->rb_DevBase->db_Library.lib_OpenCnt > 1)
+        return FALSE;
+    for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
+        u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+        u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+        if(u->ru_Task)
+            return FALSE;
+
+    while((u = (struct RtwUnit *) RemHead(&nh->rb_Units)))
+        FreeVec(u);
+    rtw_dev_remove(nh);
+    return TRUE;
+}
+
+static int libOpenClose(LIBBASETYPEPTR nh)
+{
+    return TRUE;
+}
+
+/* all four hooks must exist: src/class_startup.c has no weak defaults */
+ADD2INITLIB(libInit, 0)
+ADD2OPENLIB(libOpenClose, 0)
+ADD2CLOSELIB(libOpenClose, 0)
+ADD2EXPUNGELIB(libExpunge, 0)
+
+/* ------------------------------------------------------------------ */
+/* Tag helper (avoids needing utility.library)                         */
+
+static struct TagItem *rtwFindTag(Tag tag, struct TagItem *ti)
+{
+    while(ti)
+    {
+        switch(ti->ti_Tag)
+        {
+            case TAG_DONE:   return NULL;
+            case TAG_IGNORE: ti++; break;
+            case TAG_MORE:   ti = (struct TagItem *) ti->ti_Data; break;
+            case TAG_SKIP:   ti += ti->ti_Data + 1; break;
+            default:
+                if(ti->ti_Tag == tag)
+                    return ti;
+                ti++;
+        }
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Unit task                                                           */
+
+static void rtwSignalReady(struct RtwUnit *u)
+{
+    Forbid();
+    if(u->ru_ReadySigTask)
+        Signal(u->ru_ReadySigTask, 1L << u->ru_ReadySignal);
+    Permit();
+}
+
+#define ps u->ru_PsdBase
+
+static BOOL rtwUnitSetup(struct RtwUnit *u)
+{
+    if(!(u->ru_CtrlBuf = AllocVec(64, MEMF_PUBLIC|MEMF_CLEAR)))
+        return FALSE;
+    if(!(u->ru_TaskMsgPort = CreateMsgPort()))
+        return FALSE;
+    if(!(u->ru_EP0Pipe = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, NULL)))
+    {
+        psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Could not allocate EP0 pipe.");
+        return FALSE;
+    }
+    psdSetAttrs(PGA_PIPE, u->ru_EP0Pipe,
+                PPA_NakTimeout, TRUE,
+                PPA_NakTimeoutTime, 1000,
+                TAG_END);
+
+    if(!(u->ru_TxBuf = AllocVec(RTW_TXBUF_SIZE, MEMF_PUBLIC|MEMF_CLEAR)))
+        return FALSE;
+
+    {
+        struct PsdInterface *pif;
+        struct PsdEndpoint *pep = NULL;
+
+        if(!(pif = psdFindInterface(u->ru_Device, NULL, TAG_END)))
+        {
+            psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "No interface?");
+            return FALSE;
+        }
+        u->ru_NumOut = 0;
+        while(u->ru_NumOut < 3 &&
+              (pep = psdFindEndpoint(pif, pep,
+                                     EA_IsIn, FALSE,
+                                     EA_TransferType, USEAF_BULK,
+                                     TAG_END)))
+        {
+            u->ru_EPOut[u->ru_NumOut] = pep;
+            if(!(u->ru_EPOutPipe[u->ru_NumOut] = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, pep)))
+                return FALSE;
+            psdSetAttrs(PGA_PIPE, u->ru_EPOutPipe[u->ru_NumOut],
+                        PPA_NoZeroPktTerm, FALSE,
+                        PPA_NakTimeout, TRUE,
+                        PPA_NakTimeoutTime, 5000,
+                        TAG_END);
+            u->ru_NumOut++;
+        }
+        if((u->ru_EPIn = psdFindEndpoint(pif, NULL,
+                                         EA_IsIn, TRUE,
+                                         EA_TransferType, USEAF_BULK,
+                                         TAG_END)))
+        {
+            if(!(u->ru_EPInPipe = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, u->ru_EPIn)))
+                return FALSE;
+            /* reads stay pending until data arrives (like rtw88's RX URBs) */
+            psdSetAttrs(PGA_PIPE, u->ru_EPInPipe,
+                        PPA_NakTimeout, FALSE,
+                        PPA_AllowRuntPackets, TRUE,
+                        TAG_END);
+            if(!(u->ru_RxBuf = AllocVec(RTW_RXBUF_SIZE, MEMF_PUBLIC|MEMF_CLEAR)))
+                return FALSE;
+        }
+        if(!u->ru_NumOut)
+        {
+            psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "No bulk OUT endpoint.");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static void rtwUnitCleanup(struct RtwUnit *u)
+{
+    UWORD i;
+
+    for(i = 0; i < 3; i++)
+    {
+        if(u->ru_EPOutPipe[i]) { psdFreePipe(u->ru_EPOutPipe[i]); u->ru_EPOutPipe[i] = NULL; }
+    }
+    if(u->ru_EPInPipe)    { psdFreePipe(u->ru_EPInPipe); u->ru_EPInPipe = NULL; }
+    if(u->ru_EP0Pipe)     { psdFreePipe(u->ru_EP0Pipe); u->ru_EP0Pipe = NULL; }
+    if(u->ru_TaskMsgPort) { DeleteMsgPort(u->ru_TaskMsgPort); u->ru_TaskMsgPort = NULL; }
+    if(u->ru_CtrlBuf)     { FreeVec(u->ru_CtrlBuf); u->ru_CtrlBuf = NULL; }
+    if(u->ru_EfuseMap)    { FreeVec(u->ru_EfuseMap); u->ru_EfuseMap = NULL; }
+    if(u->ru_TxBuf)       { FreeVec(u->ru_TxBuf); u->ru_TxBuf = NULL; }
+    if(u->ru_RxBuf)       { FreeVec(u->ru_RxBuf); u->ru_RxBuf = NULL; }
+    if(u->ru_Fw)          { FreeVec(u->ru_Fw); u->ru_Fw = NULL; }
+    if(u->ru_Nets)        { FreeVec(u->ru_Nets); u->ru_Nets = NULL; }
+}
+
+AROS_UFH0(void, rtwUnitTask)
+{
+    AROS_USERFUNC_INIT
+
+    struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
+
+    if((u->ru_PsdBase = OpenLibrary("poseidon.library", 4)))
+    {
+        if(rtwUnitSetup(u))
+        {
+            struct MsgPort *port = &u->ru_Unit.unit_MsgPort;
+            struct IOSana2Req *io;
+            ULONG sigs, mask;
+
+            /* the unit port receives SANA-II requests from devBeginIO() */
+            port->mp_SigBit = AllocSignal(-1);
+            port->mp_Flags = PA_SIGNAL;
+            port->mp_Node.ln_Type = NT_MSGPORT;
+            Forbid();
+            port->mp_SigTask = FindTask(NULL);
+            u->ru_Task = FindTask(NULL);
+            Permit();
+            rtwSignalReady(u);
+
+            u->ru_ChipUp = rtw_probe_chip(u);
+            if(!u->ru_Configured)
+                CopyMem(u->ru_MacAddr, u->ru_CurAddr, 6);
+            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "%s unit %ld %s.",
+                           (STRPTR) RTW_DEVNAME, u->ru_UnitNo,
+                           u->ru_ChipUp ? (STRPTR) "ready" : (STRPTR) "failed to start");
+
+            mask = (1L << port->mp_SigBit) | SIGBREAKF_CTRL_C;
+            do
+            {
+                while((io = (struct IOSana2Req *) GetMsg(port)))
+                    rtw_dev_process(u, io);
+                sigs = Wait(mask);
+            } while(!(sigs & SIGBREAKF_CTRL_C));
+
+            /* stop accepting requests, fail what is queued or parked */
+            Forbid();
+            port->mp_SigTask = NULL;
+            port->mp_Flags = PA_IGNORE;
+            while((io = (struct IOSana2Req *) GetMsg(port)))
+            {
+                io->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
+                io->ios2_WireError = S2WERR_UNIT_DISCONNECTED;
+                ReplyMsg(&io->ios2_Req.io_Message);
+            }
+            Permit();
+            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE);
+            FreeSignal(port->mp_SigBit);
+
+            if(u->ru_ChipUp)
+                rtw_mac_power_off(u);
+            u->ru_ChipUp = FALSE;
+        }
+        rtwUnitCleanup(u);
+        CloseLibrary(u->ru_PsdBase);
+        u->ru_PsdBase = NULL;
+    }
+
+    Forbid();
+    u->ru_Task = NULL;
+    rtwSignalReady(u);
+    /* exit in Forbid() so the releasing task can't free us too early */
+
+    AROS_USERFUNC_EXIT
+}
+
+#undef ps
+
+/* ------------------------------------------------------------------ */
+/* Binding                                                             */
+
+static BOOL rtwIsSupported(IPTR vendid, IPTR prodid)
+{
+    const struct AutoBindData *abd;
+
+    for(abd = ClassBinds; abd->abd_VendID; abd++)
+    {
+        if(vendid == abd->abd_VendID && prodid == abd->abd_ProdID)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice *pd)
+{
+    struct Library *ps;
+    struct RtwUnit *u, *t;
+    struct Task *subtask;
+    IPTR vendid = 0, prodid = 0;
+    STRPTR devname = NULL, devidstr = NULL;
+    UBYTE taskname[64];
+    ULONG unitno;
+    BOOL isnew = FALSE;
+
+    if(!(ps = OpenLibrary("poseidon.library", 4)))
+        return NULL;
+
+    psdGetAttrs(PGA_DEVICE, pd,
+                DA_VendorID, &vendid,
+                DA_ProductID, &prodid,
+                DA_ProductName, &devname,
+                DA_IDString, &devidstr,
+                TAG_END);
+
+    /* Units outlive the binding (SANA-II openers keep pointers to them).
+       Re-use the unit of the same adapter, else take the lowest free number. */
+    Forbid();
+    for(u = (struct RtwUnit *) nh->rb_Units.lh_Head; u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+        u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+        if(!u->ru_Task && devidstr && !strcmp(u->ru_DevIDString, devidstr))
+            break;
+    if(!u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+    {
+        u = NULL;
+        for(u = (struct RtwUnit *) nh->rb_Units.lh_Head; u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+            u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+            if(!u->ru_Task && !u->ru_Device)
+                break;
+        if(!u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+            u = NULL;
+    }
+    Permit();
+
+    if(!u)
+    {
+        if(!(u = AllocVec(sizeof(struct RtwUnit), MEMF_PUBLIC|MEMF_CLEAR)))
+        {
+            CloseLibrary(ps);
+            return NULL;
+        }
+        NewList(&u->ru_Unit.unit_MsgPort.mp_MsgList);
+        u->ru_Unit.unit_MsgPort.mp_Flags = PA_IGNORE;
+        u->ru_Unit.unit_MsgPort.mp_Node.ln_Type = NT_MSGPORT;
+        NewList(&u->ru_ReadList);
+        /* lowest free unit number */
+        for(unitno = 0;; unitno++)
+        {
+            for(t = (struct RtwUnit *) nh->rb_Units.lh_Head; t->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+                t = (struct RtwUnit *) t->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+                if(t->ru_UnitNo == unitno)
+                    break;
+            if(!t->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+                break;
+        }
+        u->ru_UnitNo = unitno;
+        isnew = TRUE;
+    }
+
+    u->ru_Base = nh;
+    u->ru_Device = pd;
+    u->ru_VendorID = vendid;
+    u->ru_ProductID = prodid;
+    u->ru_RegErrors = 0;
+    u->ru_Channel = 0;
+    u->ru_H2CBox = 0;
+    u->ru_H2CSeq = 0;
+    if(devidstr)
+        strncpy(u->ru_DevIDString, devidstr, sizeof(u->ru_DevIDString) - 1);
+    u->ru_ReadySignal = SIGB_SINGLE;
+    u->ru_ReadySigTask = FindTask(NULL);
+    SetSignal(0, SIGF_SINGLE);
+
+    if(isnew)
+    {
+        Forbid();
+        AddTail(&nh->rb_Units, &u->ru_Unit.unit_MsgPort.mp_Node);
+        Permit();
+    }
+
+    psdSafeRawDoFmt(taskname, sizeof(taskname), "rtw8822bu.class<%08lx>", u);
+    if((subtask = psdSpawnSubTask(taskname, rtwUnitTask, u)))
+        psdBorrowLocksWait(subtask, 1L << u->ru_ReadySignal);
+    u->ru_ReadySigTask = NULL;
+
+    if(u->ru_Task)
+    {
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                       "Bound to '%s' (%04lx:%04lx) as %s unit %ld.",
+                       devname, vendid, prodid, (STRPTR) RTW_DEVNAME, u->ru_UnitNo);
+    } else {
+        psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname,
+                       "Failed to start unit task for '%s'.", devname);
+        u->ru_Device = NULL;
+        u = NULL;
+    }
+
+    CloseLibrary(ps);
+    return u;
+}
+
+static struct RtwUnit *usbAttemptDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice *pd)
+{
+    struct Library *ps;
+    IPTR vendid = 0, prodid = 0;
+
+    if(!(ps = OpenLibrary("poseidon.library", 4)))
+        return NULL;
+    psdGetAttrs(PGA_DEVICE, pd,
+                DA_VendorID, &vendid,
+                DA_ProductID, &prodid,
+                TAG_END);
+    CloseLibrary(ps);
+
+    if(rtwIsSupported(vendid, prodid))
+        return usbForceDeviceBinding(nh, pd);
+    return NULL;
+}
+
+static void usbReleaseDeviceBinding(LIBBASETYPEPTR nh, struct RtwUnit *u)
+{
+    struct Library *ps;
+
+    Forbid();
+    u->ru_ReadySignal = SIGB_SINGLE;
+    u->ru_ReadySigTask = FindTask(NULL);
+    if(u->ru_Task)
+        Signal(u->ru_Task, SIGBREAKF_CTRL_C);
+    Permit();
+
+    while(u->ru_Task)
+        Wait(1L << u->ru_ReadySignal);
+    u->ru_ReadySigTask = NULL;
+    u->ru_Device = NULL;     /* unit stays in the list for its openers */
+
+    if((ps = OpenLibrary("poseidon.library", 4)))
+    {
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Released %04lx:%04lx (unit %ld).",
+                       (ULONG) u->ru_VendorID, (ULONG) u->ru_ProductID, u->ru_UnitNo);
+        CloseLibrary(ps);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Library vectors                                                     */
+
+AROS_LH3(LONG, usbGetAttrsA,
+         AROS_LHA(ULONG, type, D0),
+         AROS_LHA(APTR, usbstruct, A0),
+         AROS_LHA(struct TagItem *, tags, A1),
+         LIBBASETYPEPTR, nh, 5, rtw)
+{
+    AROS_LIBFUNC_INIT
+
+    struct TagItem *ti;
+    LONG count = 0;
+
+    if(type == UGA_CLASS)
+    {
+        if((ti = rtwFindTag(UCCA_Priority, tags)))
+        {
+            *((SIPTR *) ti->ti_Data) = 0;
+            count++;
+        }
+        if((ti = rtwFindTag(UCCA_Description, tags)))
+        {
+            *((STRPTR *) ti->ti_Data) = "Realtek RTL8822BU 802.11ac WLAN (SANA-II)";
+            count++;
+        }
+        if((ti = rtwFindTag(UCCA_HasClassCfgGUI, tags)))
+        {
+            *((IPTR *) ti->ti_Data) = FALSE;
+            count++;
+        }
+        if((ti = rtwFindTag(UCCA_HasBindingCfgGUI, tags)))
+        {
+            *((IPTR *) ti->ti_Data) = FALSE;
+            count++;
+        }
+        if((ti = rtwFindTag(UCCA_AfterDOSRestart, tags)))
+        {
+            *((IPTR *) ti->ti_Data) = FALSE;
+            count++;
+        }
+        if((ti = rtwFindTag(UCCA_UsingDefaultCfg, tags)))
+        {
+            *((IPTR *) ti->ti_Data) = TRUE;
+            count++;
+        }
+    }
+    else if(type == UGA_BINDING)
+    {
+        if((ti = rtwFindTag(UCBA_UsingDefaultCfg, tags)))
+        {
+            *((IPTR *) ti->ti_Data) = TRUE;
+            count++;
+        }
+    }
+    return count;
+
+    AROS_LIBFUNC_EXIT
+}
+
+AROS_LH3(LONG, usbSetAttrsA,
+         AROS_LHA(ULONG, type, D0),
+         AROS_LHA(APTR, usbstruct, A0),
+         AROS_LHA(struct TagItem *, tags, A1),
+         LIBBASETYPEPTR, nh, 6, rtw)
+{
+    AROS_LIBFUNC_INIT
+    return 0;
+    AROS_LIBFUNC_EXIT
+}
+
+AROS_LH2(IPTR, usbDoMethodA,
+         AROS_LHA(ULONG, methodid, D0),
+         AROS_LHA(IPTR *, methoddata, A1),
+         LIBBASETYPEPTR, nh, 7, rtw)
+{
+    AROS_LIBFUNC_INIT
+
+    switch(methodid)
+    {
+        case UCM_AttemptDeviceBinding:
+            return (IPTR) usbAttemptDeviceBinding(nh, (struct PsdDevice *) methoddata[0]);
+
+        case UCM_ForceDeviceBinding:
+            return (IPTR) usbForceDeviceBinding(nh, (struct PsdDevice *) methoddata[0]);
+
+        case UCM_ReleaseDeviceBinding:
+            usbReleaseDeviceBinding(nh, (struct RtwUnit *) methoddata[0]);
+            return TRUE;
+
+        default:
+            break;
+    }
+    return 0;
+
+    AROS_LIBFUNC_EXIT
+}

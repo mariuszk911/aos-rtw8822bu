@@ -1,0 +1,70 @@
+# rtw8822bu.class - build inside amigadev/m68k-amigaos-gcc:with-make (see build.sh)
+SHELL := /bin/sh
+MAKEFLAGS += --no-builtin-rules
+.SUFFIXES:
+.DELETE_ON_ERROR:
+
+POSEIDON_SDK ?= /sdk
+MUI_SDK      ?= /root/build/mui/SDK/MUI/C
+CC    := m68k-amigaos-gcc
+STRIP := m68k-amigaos-strip
+PYTHON ?= python3
+
+NAME  := rtw8822bu
+BUILD := build
+GEN   := $(BUILD)/generated
+OBJ   := $(BUILD)/obj
+SRCS  := class dev hal_usb mac fw macinit phy channel h2c scan tables_8822b efuse probe
+
+CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
+	-Wall -Wno-pointer-sign -Wno-unused-function -Wno-int-conversion \
+	-D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
+	-DPOSEIDON_OS3_CLASS_STARTUP \
+	-include $(POSEIDON_SDK)/support/os3/compat.h \
+	-I$(POSEIDON_SDK)/support/os3/include \
+	-I$(POSEIDON_SDK)/build/sdk/include \
+	-Isrc -Iinclude \
+	-idirafter $(MUI_SDK)/include \
+	-DLC_LIBDEFS_FILE=\"$(abspath $(GEN)/$(NAME)_libdefs.h)\"
+
+LIBDEFS := $(GEN)/$(NAME)_libdefs.h
+OBJS    := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS))) $(OBJ)/class_startup.o $(OBJ)/debug_stubs.o
+
+all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwScan
+
+$(BUILD)/RtwScan: tools/RtwScan.c
+	mkdir -p $(dir $@)
+	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -Iinclude -o $@ $<
+
+$(BUILD)/RtwReload $(BUILD)/RtwLog: $(BUILD)/%: tools/%.c
+	mkdir -p $(dir $@)
+	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
+		-include $(POSEIDON_SDK)/support/os3/compat.h -I$(POSEIDON_SDK)/support/os3/include \
+		-I$(POSEIDON_SDK)/build/sdk/include -o $@ $<
+
+$(LIBDEFS): src/$(NAME).conf
+	mkdir -p $(dir $@)
+	$(PYTHON) $(POSEIDON_SDK)/tools/conf_to_libdefs.py $(NAME) class $< $@
+
+$(OBJ)/%.o: src/%.c $(LIBDEFS)
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/class_startup.o: src/class_startup.c $(LIBDEFS)
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/debug_stubs.o: $(POSEIDON_SDK)/support/os3/debug_stubs.c
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/$(NAME).class: $(OBJS)
+	$(CC) -m68020-60 -noixemul -nostartfiles -o $@.unstripped $^ -lamiga
+	$(STRIP) --strip-all -o $@ $@.unstripped
+	@ls -l $@
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all clean
+-include $(OBJS:.o=.d)

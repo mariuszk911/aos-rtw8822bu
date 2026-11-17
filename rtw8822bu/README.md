@@ -1,0 +1,51 @@
+# rtw8822bu.class
+
+Poseidon class + SANA-II driver for Realtek RTL8822BU USB WLAN (e.g. Edimax EW-7822ULC, 7392:b822),
+for AmigaOS 3.2 / Roadshow. Chip logic is ported from Linux rtw88 (GPL-2.0 OR BSD-3-Clause).
+
+Design: one binary. Like asixeth.class, the class binds the USB device and will register
+`rtw8822bu.device` (SANA-II + wireless extensions from `include/devices/sana2wireless.h`).
+
+## Build
+
+    ./build.sh            # uses amigadev/m68k-amigaos-gcc:with-make, output build/rtw8822bu.class
+    POSEIDON_SDK=/path/to/poseidon-usb-main ./build.sh   # SDK needs build/sdk headers generated
+
+## Milestones
+
+1. [x] Bind device, vendor register access, chip ID dump to Poseidon error log
+2. [x] Power-on sequence, efuse read (MAC address)
+3. [x] Firmware download (rtw8822b_fw.bin from `DEVS:Firmware/`), MAC init (queues, H2C)
+   [x] PHY: MAC/BB/AGC/RF tables (verified write-for-write against Linux), TRX mode, RFE, BF init
+   [x] H2C general/phydm info, WiFi-only BT-coex settings
+4. [x] Channel switching (2.4/5 GHz, 20/40/80 MHz), bulk IN RX, passive scan test (beacons parsed)
+   [x] Always-pending async bulk IN, timed dwell (500/250 ms), RSSI from PHY status
+   [ ] Weak APs (< -80 dBm) sometimes missed: needs DIG (dynamic IGI) and active probe requests
+   [x] S2_GETNETWORKS (prism2-compatible tag lists incl. IEs), tested with RtwScan
+   [ ] TX power per channel
+5. [x] SANA-II device skeleton: open/close/BeginIO/AbortIO, DEVICEQUERY, GETSTATIONADDRESS,
+       CONFIGINTERFACE, ONLINE/OFFLINE, NSCMD_DEVICEQUERY; units survive unplug
+   [ ] Scan without blocking the unit; S2_ONEVENT
+   [ ] Open-network association, RX/TX data path for Roadshow
+6. [ ] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP)
+
+## Tools
+
+- `RtwReload` (Amiga): swap only this class in Poseidon and rescan. `REMOVE` just unloads.
+- `RtwLog` (Amiga): print this class's log lines; `FLUSH` clears the log, `ALL` shows every class.
+  Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
+- `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
+- `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.
+- `tools/gen_pwrseq.py`, `tools/gen_defs.py`, `tools/gen_tables.py`: regenerate headers from Linux rtw88 sources.
+
+## Testing milestone 1
+
+Copy `build/rtw8822bu.class` to `SYS:Classes/USB/`, run `AddUSBClasses` (or add it in Trident),
+plug the card in, then run `PsdErrorlog`. Expected lines: `Bound to ...`, `Chip: SYS_CFG1=...`,
+and nine `reg[...]` values.
+
+## Build note
+
+`src/class_startup.c` is a copy of the Poseidon SDK's `support/os3/class_startup.c`
+without the weak default hooks. With m68k-amigaos-gcc 6.5 the SDK version binds its
+calls to its own weak stubs, so a class's init/expunge hooks are silently never run.
