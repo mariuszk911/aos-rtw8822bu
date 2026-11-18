@@ -20,7 +20,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
    [x] H2C general/phydm info, WiFi-only BT-coex settings
 4. [x] Channel switching (2.4/5 GHz, 20/40/80 MHz), bulk IN RX, passive scan test (beacons parsed)
    [x] Always-pending async bulk IN, timed dwell (500/250 ms), RSSI from PHY status
-   [ ] Weak APs (< -80 dBm) sometimes missed: needs DIG (dynamic IGI) and active probe requests
+   [x] DIG (dynamic IGI from false-alarm counters)
+   [ ] Weak APs (< -80 dBm) sometimes missed: needs active probe requests
    [x] S2_GETNETWORKS (prism2-compatible tag lists incl. IEs), tested with RtwScan
    [x] TX power per channel (eFuse calibration; by-rate/limit tables not yet)
 5. [x] SANA-II device skeleton: open/close/BeginIO/AbortIO, DEVICEQUERY, GETSTATIONADDRESS,

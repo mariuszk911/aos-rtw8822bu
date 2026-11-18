@@ -421,15 +421,6 @@ static BOOL arp_resolve(struct IOSana2Req *io, const UBYTE *src, const UBYTE *ta
 
 /* ICMP echo through the driver (no TCP/IP stack): counts replies and
    duplicates per sequence number */
-static void post_read(struct IOSana2Req *rio)
-{
-    rio->ios2_Req.io_Command = CMD_READ;
-    rio->ios2_Req.io_Flags = 0;
-    rio->ios2_PacketType = 0x0800;
-    rio->ios2_Data = rxbuf;
-    SendIO((struct IORequest *) rio);
-}
-
 /* ARP reply "src is at our MAC" to the target: we have no IP stack on this
    interface, so this keeps the target's ARP entry for us alive */
 static void arp_announce(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target,
@@ -454,13 +445,52 @@ static void arp_announce(struct IOSana2Req *io, const UBYTE *src, const UBYTE *t
     DoIO((struct IORequest *) io);
 }
 
+static void post_read(struct IOSana2Req *rio)
+{
+    rio->ios2_Req.io_Command = CMD_READ;
+    rio->ios2_Req.io_Flags = 0;
+    rio->ios2_PacketType = 0x0800;
+    rio->ios2_Data = rxbuf;
+    SendIO((struct IORequest *) rio);
+}
+
+static UBYTE arpbuf[64];
+static ULONG arp_answered;
+
+static void post_arp_read(struct IOSana2Req *aio)
+{
+    aio->ios2_Req.io_Command = CMD_READ;
+    aio->ios2_Req.io_Flags = 0;
+    aio->ios2_PacketType = 0x0806;
+    aio->ios2_Data = arpbuf;
+    SendIO((struct IORequest *) aio);
+}
+
+/* answer ARP requests for src (we are the only "IP stack" here) */
+static void arp_check(struct IOSana2Req *io, struct IOSana2Req *aio, const UBYTE *src)
+{
+    if(!CheckIO((struct IORequest *) aio))
+        return;
+    WaitIO((struct IORequest *) aio);
+    if(!aio->ios2_Req.io_Error && arpbuf[7] == 1 && !memcmp(arpbuf + 24, src, 4))
+    {
+        UBYTE ip[4], mac[6];
+
+        CopyMem(arpbuf + 14, ip, 4);
+        CopyMem(arpbuf + 8, mac, 6);
+        arp_announce(io, src, ip, mac);
+        arp_answered++;
+    }
+    post_arp_read(aio);
+}
+
 static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target,
                       ULONG count, ULONG size)
 {
     UBYTE mac[6], replies[250];
     UBYTE *ip = txbuf, *ic = txbuf + 20;
     struct MsgPort *rport;
-    struct IOSana2Req *rio;
+    struct IOSana2Req *rio, *aio;
     ULONG i, j, ticks, got = 0, dups = 0, len;
     UWORD c;
 
@@ -483,7 +513,16 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
     }
     CopyMem(io, rio, sizeof(*rio));
     rio->ios2_Req.io_Message.mn_ReplyPort = rport;
+    if(!(aio = (struct IOSana2Req *) CreateIORequest(rport, sizeof(*aio))))
+    {
+        DeleteIORequest((struct IORequest *) rio);
+        DeleteMsgPort(rport);
+        return;
+    }
+    CopyMem(io, aio, sizeof(*aio));
+    aio->ios2_Req.io_Message.mn_ReplyPort = rport;
     post_read(rio);
+    post_arp_read(aio);
     memset(replies, 0, sizeof(replies));
     for(i = 0; i < count && !(SetSignal(0, 0) & SIGBREAKF_CTRL_C); i++)
     {
@@ -513,6 +552,7 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
         /* collect replies for 300 ms; the read stays queued all the time */
         for(ticks = 0; ticks < TICKS_PER_SECOND * 3 / 10; )
         {
+            arp_check(io, aio, src);
             if(!CheckIO((struct IORequest *) rio))
             {
                 Delay(1);
@@ -549,10 +589,14 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
     }
     AbortIO((struct IORequest *) rio);
     WaitIO((struct IORequest *) rio);
+    AbortIO((struct IORequest *) aio);
+    WaitIO((struct IORequest *) aio);
+    DeleteIORequest((struct IORequest *) aio);
     DeleteIORequest((struct IORequest *) rio);
     DeleteMsgPort(rport);
     count = i;
-    Printf("PING: %ld sent (%ld bytes), %ld answered, %ld duplicate replies\n", count, size, got, dups);
+    Printf("PING: %ld sent (%ld bytes), %ld answered, %ld duplicate replies, %ld ARP requests answered\n",
+           count, size, got, dups, arp_answered);
     for(i = 0; i < count; i++)
         if(replies[i] != 1)
             Printf("  seq %ld: %ld replies\n", i, (ULONG) replies[i]);

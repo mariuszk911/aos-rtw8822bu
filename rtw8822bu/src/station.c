@@ -496,6 +496,7 @@ static void connected(struct RtwUnit *u)
        8 KB << exponent, in units of 2 frames; get_tx_ampdu_density) */
     u->ru_BaState = BA_IDLE;
     u->ru_BaTries = 0;
+    u->ru_PhyLog = 5;                      /* RX counters for the first 10 s of a link */
     u->ru_AmpduFactor = 0;
     u->ru_AmpduDensity = 0;
     if(u->ru_Ht)
@@ -585,6 +586,9 @@ void rtw_sta_watchdog(struct RtwUnit *u)
             }
         }
     }
+    /* gain control from the false-alarm counters, linked or not */
+    if(!u->ru_Scanning && u->ru_ChipUp)
+        rtw_dig(u);
     if(!u->ru_Associated || u->ru_Scanning)
         return;
     if(u->ru_BcnSeen)

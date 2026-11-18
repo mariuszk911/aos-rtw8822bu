@@ -195,6 +195,16 @@ struct RtwUnit
     UWORD              ru_TxSeq;        /* software sequence number for data frames */
     BOOL               ru_Qos;          /* WMM association: QoS data frames */
     BOOL               ru_Ht;           /* HT (802.11n) association */
+    UBYTE              ru_PhyLog;       /* watchdog ticks left with RX counter logging */
+    ULONG              ru_WdFrames;     /* ru_RxFrames at the last tick */
+    /* DIG state (rtw_dm_info) */
+    BOOL               ru_DigReady;
+    UBYTE              ru_IgiHist[4];
+    UWORD              ru_FaHist[4];
+    UBYTE              ru_IgiBitmap;
+    BOOL               ru_Damping;
+    UBYTE              ru_DampingCnt, ru_DampingRssi;
+    UBYTE              ru_MinRssi, ru_PreMinRssi;
     UBYTE              ru_BaState;      /* TX block ack on TID 0: BA_IDLE/PENDING/ON/OFF */
     UBYTE              ru_BaToken;      /* dialog token of our last ADDBA request */
     UBYTE              ru_BaTries;
@@ -302,6 +312,12 @@ void rtw_fw_send_general_info(struct RtwUnit *u);
 void rtw_fw_send_phydm_info(struct RtwUnit *u);
 void rtw_coex_wifi_only_init(struct RtwUnit *u);
 void rtw_core_start_cfg(struct RtwUnit *u);
+
+/* dig.c */
+void  rtw_dig(struct RtwUnit *u);
+void  rtw_dig_max_coverage(struct RtwUnit *u);
+void  rtw_dig_reset(struct RtwUnit *u);
+ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log);
 
 /* power.c */
 void rtw_set_tx_power(struct RtwUnit *u, UBYTE ch);
