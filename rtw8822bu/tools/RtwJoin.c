@@ -3,11 +3,14 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K
  *   RtwJoin MyNet            join the open network "MyNet"
  *   RtwJoin MyNet PASS xyz   join a WPA2-PSK (CCMP) network
  *   RtwJoin                  show the current link
  *   RtwJoin LEAVE            disassociate
+ *   RtwJoin MyNet PASS xyz SAVE   join, then store it in the Poseidon prefs as the
+ *                            start-up network (built-in manager on, PMK only)
+ *   RtwJoin EXTMGR ON|OFF    set "Use External WirelessManager" in the prefs
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
  *   RtwJoin ARP 10.0.0.1 FROM 10.0.0.9   ARP request, waits for the (unicast) reply
@@ -17,6 +20,7 @@
 #include <dos/dos.h>
 #include <devices/sana2.h>
 #include <devices/sana2wireless.h>
+#include "rtw8822bu.h"
 #include <utility/tagitem.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -47,6 +51,15 @@ static ULONG tag_data(struct TagItem *t, Tag tag, ULONG def)
         if(t->ti_Tag == tag)
             return t->ti_Data;
     return def;
+}
+
+/* case-insensitive compare with an upper-case word (no utility.library) */
+static BOOL is_word(const char *s, const char *w)
+{
+    for(; *s && *w; s++, w++)
+        if((*s >= 'a' && *s <= 'z' ? *s - 32 : *s) != *w)
+            return FALSE;
+    return !*s && !*w;
 }
 
 static BOOL parse_mac(const char *s, UBYTE *mac)
@@ -624,16 +637,17 @@ static BOOL parse_ip(const char *s, UBYTE *ip)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[14] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[16] = { 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
     struct IOSana2Req *io;
-    struct TagItem bufman[3], opts[6];
+    struct TagItem bufman[3], opts[8];
+    LONG extmgr = -1;
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -641,6 +655,25 @@ int main(void)
     if(args[1] && !parse_mac((const char *) args[1], bssid))
     {
         PutStr("BSSID must look like 00:11:22:33:44:55\n");
+        FreeArgs(rda);
+        return RETURN_ERROR;
+    }
+    if(args[15])
+    {
+        const char *e = (const char *) args[15];
+
+        if(is_word(e, "ON"))       extmgr = 1;
+        else if(is_word(e, "OFF")) extmgr = 0;
+        else
+        {
+            PutStr("EXTMGR must be ON or OFF\n");
+            FreeArgs(rda);
+            return RETURN_ERROR;
+        }
+    }
+    if(args[14] && !args[0])
+    {
+        PutStr("SAVE needs an SSID to join\n");
         FreeArgs(rda);
         return RETURN_ERROR;
     }
@@ -659,15 +692,23 @@ int main(void)
             if(!OpenDevice(devname, unit, (struct IORequest *) io, 0))
             {
                 rc = RETURN_OK;
-                if(args[4] || args[0])
+                if(args[4] || args[0] || extmgr >= 0)
                 {
                     UWORD n = 0;
 
+                    if(extmgr >= 0)
+                    {
+                        opts[n].ti_Tag = RTWINFO_ExternalMgr; opts[n++].ti_Data = extmgr;
+                    }
                     if(args[4])
                     {
                         opts[n].ti_Tag = S2INFO_Disassociate; opts[n++].ti_Data = TRUE;
-                    } else {
+                    } else if(args[0]) {
                         opts[n].ti_Tag = S2INFO_SSID; opts[n++].ti_Data = args[0];
+                        if(args[14])
+                        {
+                            opts[n].ti_Tag = RTWINFO_SaveConfig; opts[n++].ti_Data = TRUE;
+                        }
                         if(args[1])
                         {
                             opts[n].ti_Tag = S2INFO_BSSID; opts[n++].ti_Data = (ULONG) bssid;

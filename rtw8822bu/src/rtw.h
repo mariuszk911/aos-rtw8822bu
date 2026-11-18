@@ -85,6 +85,29 @@ struct RtwTxInfo
 /* station join state */
 enum { STA_IDLE, STA_AUTH_WAIT, STA_AUTH_OK, STA_ASSOC_WAIT, STA_ASSOC_OK, STA_FAILED };
 
+/* per-device settings: IFF chunk in the Poseidon prefs (config.c).
+   Bytes only after the header, so the layout is the same everywhere. */
+#define RTW_CFG_ID        MAKE_ID('R','T','W','C')
+#define RTW_CFG_VERSION   1
+#define RTWCF_EXTERNAL    0x01  /* "Use External WirelessManager": never connect on our own */
+#define RTWCF_AUTOCONNECT 0x02  /* connect to rc_Ssid when the adapter starts */
+#define RTWCF_BSSID       0x04  /* rc_Bssid valid: only that AP */
+#define RTWCF_PMK         0x08  /* rc_Pmk valid (WPA2-PSK); the passphrase is never stored */
+
+struct RtwCfg
+{
+    ULONG rc_ChunkID;           /* IFF chunk header */
+    ULONG rc_Length;
+    UBYTE rc_Version;
+    UBYTE rc_Flags;
+    UBYTE rc_SsidLen;
+    UBYTE rc_Reserved;
+    UBYTE rc_Ssid[32];
+    UBYTE rc_Bssid[6];
+    UBYTE rc_Reserved2[2];
+    UBYTE rc_Pmk[32];
+};
+
 struct RtwFifo
 {
     UWORD rsvd_drv_pg_num, txff_pg_num, rsvd_pg_num, acq_pg_num, rsvd_boundary;
@@ -247,6 +270,20 @@ struct RtwUnit
     /* scan state (scan.c) */
     BOOL               ru_Scanning;
     const char        *ru_ScanSsid;     /* SSID filter or NULL */
+
+    /* settings and built-in connection manager (config.c) */
+    struct RtwCfg      ru_Cfg;          /* as last read from / written to the prefs */
+    BOOL               ru_CfgFound;     /* ru_Cfg came from the prefs, not defaults */
+    volatile BOOL      ru_CfgDirty;     /* prefs changed: re-read them (set by the class) */
+    BOOL               ru_AutoActive;   /* keep ru_AutoSsid connected */
+    BOOL               ru_AutoHold;     /* the user disconnected: don't reconnect */
+    BOOL               ru_AutoUsePmk;   /* join with ru_AutoPmk instead of ru_Passphrase */
+    BOOL               ru_AutoHasBssid;
+    char               ru_AutoSsid[33];
+    UBYTE              ru_AutoBssid[6];
+    UBYTE              ru_AutoPmk[32];
+    UWORD              ru_AutoWait;     /* watchdog ticks until the next attempt */
+    UWORD              ru_AutoDelay;    /* backoff in ticks, doubled per attempt */
 };
 
 /* error codes used by the chip layer */
@@ -351,6 +388,16 @@ void rtw_sta_watchdog(struct RtwUnit *u);
 /* scan.c */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
 void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
+
+/* config.c */
+void rtw_cfg_load(struct RtwUnit *u, BOOL startup);
+BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c);
+void rtw_cfg_tick(struct RtwUnit *u);
+BOOL rtw_cfg_poll(struct RtwUnit *u);
+void rtw_cfg_joined(struct RtwUnit *u, LONG err, const char *ssid, const UBYTE *bssid);
+void rtw_cfg_left(struct RtwUnit *u);
+LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external);
+LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid);
 
 /* sec.c */
 /* RTW_CAM_AES (4) comes from linux_defs.h */

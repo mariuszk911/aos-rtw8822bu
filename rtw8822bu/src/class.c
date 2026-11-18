@@ -245,6 +245,9 @@ AROS_UFH0(void, rtwUnitTask)
 
             u->ru_Associated = FALSE;
             u->ru_JoinState = STA_IDLE;
+            u->ru_AutoActive = FALSE;
+            u->ru_AutoHold = FALSE;
+            u->ru_CfgDirty = FALSE;
             if(u->ru_ChipUp)
             {
                 rtw_sta_port_init(u);
@@ -258,6 +261,8 @@ AROS_UFH0(void, rtwUnitTask)
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
 #endif
             }
+            /* settings; the built-in manager connects from the loop below */
+            rtw_cfg_load(u, TRUE);
 
             /* watchdog tick (rtw88 runs its watchdog every 2 s) */
             struct MsgPort *tport = CreateMsgPort();
@@ -285,6 +290,13 @@ AROS_UFH0(void, rtwUnitTask)
             {
                 BOOL busy = rtw_rx_poll(u) != 0;
 
+                if(u->ru_CfgDirty)
+                {
+                    u->ru_CfgDirty = FALSE;
+                    rtw_cfg_load(u, FALSE);
+                }
+                if(rtw_cfg_poll(u))
+                    busy = TRUE;
                 if((io = (struct IOSana2Req *) GetMsg(port)))
                 {
                     rtw_dev_process(u, io);
@@ -293,6 +305,7 @@ AROS_UFH0(void, rtwUnitTask)
                 if(timer && GetMsg(tport))
                 {
                     rtw_sta_watchdog(u);
+                    rtw_cfg_tick(u);
                     tr->tr_node.io_Command = TR_ADDREQUEST;
                     tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
                     tr->tr_time.tv_micro = 0;
@@ -576,7 +589,7 @@ AROS_LH3(LONG, usbGetAttrsA,
     {
         if((ti = rtw_find_tag(UCBA_UsingDefaultCfg, tags)))
         {
-            *((IPTR *) ti->ti_Data) = TRUE;
+            *((IPTR *) ti->ti_Data) = !usbstruct || !((struct RtwUnit *) usbstruct)->ru_CfgFound;
             count++;
         }
     }
@@ -614,6 +627,27 @@ AROS_LH2(IPTR, usbDoMethodA,
         case UCM_ReleaseDeviceBinding:
             usbReleaseDeviceBinding(nh, (struct RtwUnit *) methoddata[0]);
             return TRUE;
+
+        case UCM_ConfigChangedEvent:
+        {
+            /* called from Poseidon's event task: the unit tasks re-read
+               the prefs themselves */
+            struct RtwUnit *u;
+
+            Forbid();
+            for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
+                u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+                u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+            {
+                if(u->ru_Task)
+                {
+                    u->ru_CfgDirty = TRUE;
+                    Signal(u->ru_Task, 1L << u->ru_Unit.unit_MsgPort.mp_SigBit);
+                }
+            }
+            Permit();
+            return TRUE;
+        }
 
         default:
             break;

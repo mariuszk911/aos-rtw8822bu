@@ -11,6 +11,7 @@
 
 #include <devices/newstyle.h>
 #include <devices/sana2wireless.h>
+#include "rtw8822bu.h"
 
 /* amiga.lib (the SDK include path hides its prototype) */
 extern ULONG CallHookPkt(struct Hook *hook, APTR object, APTR message);
@@ -447,8 +448,16 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
         if(n)
             CopyMem((APTR) pw, u->ru_Passphrase, n);
     }
+    /* private: "Use External WirelessManager" in the prefs */
+    if((ti = rtw_find_tag(RTWINFO_ExternalMgr, tags)) &&
+       rtw_cfg_set_external(u, ti->ti_Data != 0))
+    {
+        set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
+        return;
+    }
     if(rtw_find_tag(S2INFO_Disassociate, tags))
     {
+        rtw_cfg_left(u);
         rtw_sta_leave(u, TRUE);
         u->ru_Stats.Reconfigurations++;
         return;
@@ -479,11 +488,23 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
             CopyMem((APTR) ie, u->ru_ExtIe, ie[1] + 2);
             u->ru_ExtIeLen = ie[1] + 2;
             u->ru_ExtSupp = TRUE;
+            if(!(u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
+                psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                               "External supplicant while the built-in manager is active "
+                               "(\"Use External WirelessManager\" is off).");
         }
     }
 
     u->ru_Stats.Reconfigurations++;
-    switch((err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid)))
+    err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid);
+    rtw_cfg_joined(u, err, (const char *) ti->ti_Data, bssid);
+    if(!err && (ti = rtw_find_tag(RTWINFO_SaveConfig, tags)) && ti->ti_Data &&
+       rtw_cfg_save_current(u, bssid))
+    {
+        set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
+        return;
+    }
+    switch(err)
     {
         case RTW_OK:
             break;

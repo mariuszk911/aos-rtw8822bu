@@ -152,7 +152,10 @@ LONG rtw_wpa_prepare(struct RtwUnit *u, const struct RtwNet *net)
                        "'%s' uses WEP or WPA1, only WPA2 (RSN) is supported.", (STRPTR) net->ssid);
         return RTW_ENOTSUP;
     }
-    if(!u->ru_Passphrase[0])
+    /* no passphrase is fine with a PMK for this SSID from the prefs
+       (config.c puts it into the cache with an empty passphrase) */
+    if(!u->ru_Passphrase[0] &&
+       !(u->ru_PmkValid && !u->ru_PmkPass[0] && !strcmp((char *) u->ru_PmkSsid, net->ssid)))
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "'%s' needs a passphrase.", (STRPTR) net->ssid);
         return RTW_EINVAL;
