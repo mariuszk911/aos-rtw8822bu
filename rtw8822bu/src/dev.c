@@ -238,8 +238,12 @@ void rtw_dev_remove(struct RtwBase *nh)
 
     if(db)
     {
+        /* RemDevice() only calls our Expunge vector, which leaves the node
+           in place (the class owns the device). Unlink it ourselves, or
+           exec's device list keeps a node in freed memory and the next
+           OpenDevice() jumps into it. */
         Forbid();
-        RemDevice((struct Device *) db);
+        Remove(&db->db_Library.lib_Node);
         Permit();
         FreeMem((UBYTE *) db - db->db_Library.lib_NegSize,
                 db->db_Library.lib_NegSize + db->db_Library.lib_PosSize);

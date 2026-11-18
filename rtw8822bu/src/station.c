@@ -26,6 +26,7 @@
 #define RA_MASK_CCK_IN_BG  0x00005
 
 #define RCR_CBSSID_BCN  BIT(7)
+#define RCR_CBSSID_DATA BIT(6)
 
 #define WLAN_CAPAB_ESS         0x0001
 #define WLAN_CAPAB_PRIVACY     0x0010
@@ -287,8 +288,9 @@ static void connected(struct RtwUnit *u)
     /* rtw_vif_assoc_changed + rtw_vif_port_config */
     rtw_write32_mask(u, PORT0_NETTYPE, PORT0_NETMASK, RTW_NET_MGD_LINKED);
     rtw_write32_mask(u, PORT0_AID, 0x7ff, u->ru_Aid);
-    /* only beacons of our BSS from now on; data frames pass */
-    rtw_write32_set(u, REG_RCR, RCR_CBSSID_BCN);
+    /* only beacons and data of our BSS from now on (other networks on
+       the channel would otherwise cost one USB transfer per frame) */
+    rtw_write32_set(u, REG_RCR, RCR_CBSSID_BCN | RCR_CBSSID_DATA);
     data_filter(u, TRUE);
 
     /* rtw_sta_add(): RA info, then media status connect for MAC ID 0 */
@@ -322,7 +324,7 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
         rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | (0UL << 16), 0);
         rtw_write32_mask(u, PORT0_NETTYPE, PORT0_NETMASK, RTW_NET_NO_LINK);
         rtw_write32_mask(u, PORT0_AID, 0x7ff, 0);
-        rtw_write32_clr(u, REG_RCR, RCR_CBSSID_BCN);
+        rtw_write32_clr(u, REG_RCR, RCR_CBSSID_BCN | RCR_CBSSID_DATA);
         data_filter(u, FALSE);
     }
     memset(u->ru_Bssid, 0, 6);

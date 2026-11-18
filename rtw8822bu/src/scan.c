@@ -113,7 +113,7 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
     u->ru_NumNets = 0;
     u->ru_Scanning = TRUE;
     if(u->ru_Associated)
-        rtw_write32_clr(u, REG_RCR, BIT(7));   /* CBSSID_BCN: beacons of all BSSes */
+        rtw_write32_clr(u, REG_RCR, BIT(7));   /* CBSSID_BCN: beacons of all BSSes; CBSSID_DATA stays */
     frames0 = u->ru_RxFrames;
     t_start = now_ticks(DOSBase);
 
