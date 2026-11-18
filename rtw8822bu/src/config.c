@@ -12,30 +12,22 @@
 #include "rtw.h"
 #include "rtw8822bu.h"
 
-#define ps u->ru_PsdBase
-
-#define AUTO_MAX_DELAY  30          /* watchdog ticks: 60 s between attempts at most */
-
-static void cfg_defaults(struct RtwCfg *c)
-{
-    memset(c, 0, sizeof(*c));
-    c->rc_ChunkID = AROS_LONG2BE(RTW_CFG_ID);
-    c->rc_Length = AROS_LONG2BE(sizeof(*c) - 8);
-    c->rc_Version = RTW_CFG_VERSION;
-    c->rc_Flags = RTWCF_EXTERNAL | RTWCF_AUTOCONNECT;
-}
-
-static BOOL cfg_read(struct RtwUnit *u, struct RtwCfg *c)
+/* also used by the settings window, with its own poseidon.library base */
+BOOL rtw_cfg_read_prefs(struct Library *ps, const char *devid, struct RtwCfg *c)
 {
     APTR pic;
     struct RtwCfg *chunk;
     BOOL found = FALSE;
 
-    cfg_defaults(c);
-    if(!u->ru_DevIDString[0])
+    memset(c, 0, sizeof(*c));
+    c->rc_ChunkID = AROS_LONG2BE(RTW_CFG_ID);
+    c->rc_Length = AROS_LONG2BE(sizeof(*c) - 8);
+    c->rc_Version = RTW_CFG_VERSION;
+    c->rc_Flags = RTWCF_EXTERNAL | RTWCF_AUTOCONNECT;
+    if(!devid || !devid[0])
         return FALSE;
     Forbid();
-    if((pic = psdGetUsbDevCfg((STRPTR) rtw_libname, u->ru_DevIDString, NULL)))
+    if((pic = psdGetUsbDevCfg((STRPTR) rtw_libname, (STRPTR) devid, NULL)))
     {
         if((chunk = psdGetCfgChunk(pic, RTW_CFG_ID)))
         {
@@ -52,6 +44,15 @@ static BOOL cfg_read(struct RtwUnit *u, struct RtwCfg *c)
     if(c->rc_SsidLen > 32)
         c->rc_SsidLen = 0;
     return found;
+}
+
+#define ps u->ru_PsdBase
+
+#define AUTO_MAX_DELAY  30          /* watchdog ticks: 60 s between attempts at most */
+
+static BOOL cfg_read(struct RtwUnit *u, struct RtwCfg *c)
+{
+    return rtw_cfg_read_prefs(ps, u->ru_DevIDString, c);
 }
 
 BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c)
@@ -92,6 +93,22 @@ static BOOL connected_to(struct RtwUnit *u, const char *ssid)
     return u->ru_Associated && !strcmp(u->ru_CurNet.ssid, ssid);
 }
 
+/* Point the connection manager at the stored network (if auto-connect) */
+static void aim_at_cfg(struct RtwUnit *u, const struct RtwCfg *c)
+{
+    if(!(c->rc_Flags & RTWCF_AUTOCONNECT) || !c->rc_SsidLen)
+        return;
+    CopyMem((APTR) c->rc_Ssid, u->ru_AutoSsid, c->rc_SsidLen);
+    u->ru_AutoSsid[c->rc_SsidLen] = 0;
+    u->ru_AutoHasBssid = (c->rc_Flags & RTWCF_BSSID) != 0;
+    CopyMem((APTR) c->rc_Bssid, u->ru_AutoBssid, 6);
+    u->ru_AutoUsePmk = (c->rc_Flags & RTWCF_PMK) != 0;
+    CopyMem((APTR) c->rc_Pmk, u->ru_AutoPmk, 32);
+    auto_start(u);
+    if(connected_to(u, u->ru_AutoSsid))
+        u->ru_AutoWait = 1;                         /* already there: just keep it */
+}
+
 /* Read the prefs. At start-up, or when they changed, aim the connection
    manager at the stored network. */
 void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
@@ -113,18 +130,7 @@ void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
         u->ru_AutoActive = FALSE;
         return;
     }
-    if(!(c.rc_Flags & RTWCF_AUTOCONNECT) || !c.rc_SsidLen)
-        return;
-
-    CopyMem(c.rc_Ssid, u->ru_AutoSsid, c.rc_SsidLen);
-    u->ru_AutoSsid[c.rc_SsidLen] = 0;
-    u->ru_AutoHasBssid = (c.rc_Flags & RTWCF_BSSID) != 0;
-    CopyMem(c.rc_Bssid, u->ru_AutoBssid, 6);
-    u->ru_AutoUsePmk = (c.rc_Flags & RTWCF_PMK) != 0;
-    CopyMem(c.rc_Pmk, u->ru_AutoPmk, 32);
-    auto_start(u);
-    if(connected_to(u, u->ru_AutoSsid))
-        u->ru_AutoWait = 1;                         /* already there: just keep it */
+    aim_at_cfg(u, &c);
 }
 
 /* every RTW_WATCHDOG_SECS */
@@ -221,6 +227,8 @@ LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external)
         return RTW_EINVAL;
     if(external)
         u->ru_AutoActive = FALSE;
+    else if(!u->ru_AutoActive)
+        aim_at_cfg(u, &c);
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Use External WirelessManager: %s.",
                    external ? (STRPTR) "on" : (STRPTR) "off");
     return RTW_OK;
@@ -265,5 +273,67 @@ LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid)
     if(!rtw_cfg_save(u, &c))
         return RTW_EINVAL;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Saved '%s' as the start-up network.", (STRPTR) net->ssid);
+    return RTW_OK;
+}
+
+/* Before a join through S2_SETOPTIONS without a passphrase: the stored
+   PMK of that network, if there is one, stands in for it */
+void rtw_cfg_use_saved_key(struct RtwUnit *u, const char *ssid)
+{
+    const struct RtwCfg *c = &u->ru_Cfg;
+    ULONG n = strlen(ssid);
+
+    if(!(c->rc_Flags & RTWCF_PMK) || c->rc_SsidLen != n || memcmp(c->rc_Ssid, ssid, n))
+        return;
+    CopyMem((APTR) c->rc_Pmk, u->ru_Pmk, 32);
+    strcpy((char *) u->ru_PmkSsid, ssid);
+    u->ru_PmkPass[0] = 0;
+    memset(u->ru_Passphrase, 0, sizeof(u->ru_Passphrase));
+    u->ru_PmkValid = TRUE;
+}
+
+/* RTWINFO_SaveSettings (the settings window's Save) */
+LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
+{
+    struct RtwCfg c;
+    const struct RtwNet *net = &u->ru_CurNet;
+
+    CopyMem(&u->ru_Cfg, &c, sizeof(c));
+    c.rc_ChunkID = AROS_LONG2BE(RTW_CFG_ID);
+    c.rc_Length = AROS_LONG2BE(sizeof(c) - 8);
+    c.rc_Version = RTW_CFG_VERSION;
+    c.rc_Flags &= ~(RTWCF_EXTERNAL | RTWCF_AUTOCONNECT);
+    if(flags & RTWSS_EXTERNAL)
+        c.rc_Flags |= RTWCF_EXTERNAL;
+    if(flags & RTWSS_AUTOCONNECT)
+        c.rc_Flags |= RTWCF_AUTOCONNECT;
+
+    /* the network in use, if the built-in supplicant joined it */
+    if(u->ru_Associated && !u->ru_ExtSupp &&
+       (!u->ru_Wpa || (u->ru_PmkValid && !strcmp((char *) u->ru_PmkSsid, net->ssid))))
+    {
+        c.rc_Flags &= ~(RTWCF_BSSID | RTWCF_PMK);
+        c.rc_SsidLen = net->ssid_len;
+        memset(c.rc_Ssid, 0, sizeof(c.rc_Ssid));
+        CopyMem((APTR) net->ssid, c.rc_Ssid, net->ssid_len);
+        memset(c.rc_Bssid, 0, 6);
+        memset(c.rc_Pmk, 0, 32);
+        if(u->ru_Wpa)
+        {
+            CopyMem(u->ru_Pmk, c.rc_Pmk, 32);
+            c.rc_Flags |= RTWCF_PMK;
+        }
+    }
+    if(!rtw_cfg_save(u, &c))
+        return RTW_EINVAL;
+    if(flags & RTWSS_EXTERNAL)
+        u->ru_AutoActive = FALSE;
+    else if(!u->ru_AutoActive)
+        aim_at_cfg(u, &c);                          /* built-in mode switched on */
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Settings saved (external manager %s, auto-connect %s%s%s).",
+                   (flags & RTWSS_EXTERNAL) ? (STRPTR) "on" : (STRPTR) "off",
+                   (flags & RTWSS_AUTOCONNECT) ? (STRPTR) "on" : (STRPTR) "off",
+                   c.rc_SsidLen ? (STRPTR) ", network " : (STRPTR) "",
+                   c.rc_SsidLen ? (STRPTR) net->ssid : (STRPTR) "");
     return RTW_OK;
 }

@@ -59,7 +59,7 @@ static int libExpunge(LIBBASETYPEPTR nh)
     for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
         u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
         u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
-        if(u->ru_Task)
+        if(u->ru_Task || u->ru_GUITask)
             return FALSE;
 
     while((u = (struct RtwUnit *) RemHead(&nh->rb_Units)))
@@ -566,12 +566,12 @@ AROS_LH3(LONG, usbGetAttrsA,
         }
         if((ti = rtw_find_tag(UCCA_HasClassCfgGUI, tags)))
         {
-            *((IPTR *) ti->ti_Data) = FALSE;
+            *((IPTR *) ti->ti_Data) = TRUE;
             count++;
         }
         if((ti = rtw_find_tag(UCCA_HasBindingCfgGUI, tags)))
         {
-            *((IPTR *) ti->ti_Data) = FALSE;
+            *((IPTR *) ti->ti_Data) = TRUE;
             count++;
         }
         if((ti = rtw_find_tag(UCCA_AfterDOSRestart, tags)))
@@ -627,6 +627,22 @@ AROS_LH2(IPTR, usbDoMethodA,
         case UCM_ReleaseDeviceBinding:
             usbReleaseDeviceBinding(nh, (struct RtwUnit *) methoddata[0]);
             return TRUE;
+
+        case UCM_OpenBindingCfgWindow:
+            return rtw_gui_open(nh, (struct RtwUnit *) methoddata[0]);
+
+        case UCM_OpenCfgWindow:
+        {
+            /* class settings: the window of the first adapter present */
+            struct RtwUnit *u;
+
+            for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
+                u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+                u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+                if(u->ru_Device)
+                    return rtw_gui_open(nh, u);
+            return FALSE;
+        }
 
         case UCM_ConfigChangedEvent:
         {

@@ -284,6 +284,8 @@ struct RtwUnit
     UBYTE              ru_AutoPmk[32];
     UWORD              ru_AutoWait;     /* watchdog ticks until the next attempt */
     UWORD              ru_AutoDelay;    /* backoff in ticks, doubled per attempt */
+
+    struct Task       *ru_GUITask;      /* settings window process (gui.c) */
 };
 
 /* error codes used by the chip layer */
@@ -398,6 +400,12 @@ void rtw_cfg_joined(struct RtwUnit *u, LONG err, const char *ssid, const UBYTE *
 void rtw_cfg_left(struct RtwUnit *u);
 LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external);
 LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid);
+LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags);
+void rtw_cfg_use_saved_key(struct RtwUnit *u, const char *ssid);
+BOOL rtw_cfg_read_prefs(struct Library *psbase, const char *devid, struct RtwCfg *c);
+
+/* gui.c */
+BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u);
 
 /* sec.c */
 /* RTW_CAM_AES (4) comes from linux_defs.h */
