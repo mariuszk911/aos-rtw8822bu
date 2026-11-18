@@ -93,7 +93,7 @@ static ULONG now_ticks(struct Library *DOSBase)
 }
 
 /* Full passive sweep; results in u->ru_Nets / u->ru_NumNets.
-   Blocks the unit task for the whole sweep (~11 s). */
+   Blocks the unit task for the whole sweep (~19 s). */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
 {
     struct Library *DOSBase;
@@ -128,8 +128,9 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
         /* frames still in flight were received on the previous channel */
         rtw_rx_poll(u);
 
-        /* dwell 500 ms on 2.4 GHz, 250 ms on 5 GHz (beacon interval ~102 ms) */
-        dwell = IS_CH_2G_BAND(scan_channels[c]) ? (TICKS_PER_SECOND / 2) : (TICKS_PER_SECOND / 4);
+        /* dwell 1 s on 2.4 GHz (500 ms missed weak APs on a busy channel 1),
+           250 ms on 5 GHz (beacon interval ~102 ms) */
+        dwell = IS_CH_2G_BAND(scan_channels[c]) ? TICKS_PER_SECOND : (TICKS_PER_SECOND / 4);
         t0 = now_ticks(DOSBase);
         while(now_ticks(DOSBase) - t0 < dwell)
         {

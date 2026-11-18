@@ -556,7 +556,7 @@ static void do_scan(struct RtwGui *g)
     safe_str(g->tmp_ssid, g->cur_ssid, sizeof(g->tmp_ssid));
     if(g->associated &&
        !MUI_Request(g->app, g->win, 0, "rtw8822bu", "_Scan|_Cancel",
-                    "Scanning visits every channel and interrupts\nthe connection to '%s' for about 10 seconds.",
+                    "Scanning visits every channel and interrupts\nthe connection to '%s' for about 20 seconds.",
                     (IPTR) g->tmp_ssid))
         return;
     send_cmd(g, CMD_SCAN);
