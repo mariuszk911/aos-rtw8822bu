@@ -54,7 +54,7 @@ struct RtwBufMan
 
 /* one scan result */
 #define RTW_MAX_NETS 48
-#define RTW_MAX_IES  384
+#define RTW_MAX_IES  512
 struct RtwNet
 {
     UBYTE bssid[6];
@@ -70,10 +70,14 @@ struct RtwNet
 };
 
 /* per-frame TX parameters (subset of rtw_tx_pkt_info) */
+enum { BA_IDLE, BA_PENDING, BA_ON, BA_OFF };
+
 struct RtwTxInfo
 {
     UBYTE qsel, macid, rate_id, rate, sec_type;
     BOOL  use_rate, en_hwseq, bmc, report;
+    BOOL  ampdu_en;
+    UBYTE ampdu_factor, ampdu_density;
     UWORD seq;
     UBYTE sn;                       /* SW_DEFINE, echoed in the TX report */
 };
@@ -189,6 +193,14 @@ struct RtwUnit
     UWORD              ru_BcnMiss;      /* watchdog ticks in a row without one */
     UBYTE              ru_TxSn;         /* last TX report sequence number */
     UWORD              ru_TxSeq;        /* software sequence number for data frames */
+    BOOL               ru_Qos;          /* WMM association: QoS data frames */
+    BOOL               ru_Ht;           /* HT (802.11n) association */
+    UBYTE              ru_BaState;      /* TX block ack on TID 0: BA_IDLE/PENDING/ON/OFF */
+    UBYTE              ru_BaToken;      /* dialog token of our last ADDBA request */
+    UBYTE              ru_BaTries;
+    UBYTE              ru_BaWait;       /* watchdog ticks left for the response */
+    UBYTE              ru_AmpduFactor;  /* TX desc max aggregation number */
+    UBYTE              ru_AmpduDensity; /* TX desc minimum MPDU start spacing */
     BOOL               ru_PowerLogged;
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
@@ -215,7 +227,10 @@ struct RtwUnit
     UBYTE              ru_Replay[8];
     BOOL               ru_ReplayValid;
     UBYTE              ru_TxPn[6];      /* next CCMP packet number, PN0 first */
-    UBYTE              ru_RxPn[2][6];   /* last PN seen: [0] pairwise, [1] group */
+    /* last PN seen: pairwise per TID (16 = non-QoS) as mac80211's rx_pn,
+       since frames of different TIDs may overtake each other; then group */
+#define RX_PN_GROUP 17
+    UBYTE              ru_RxPn[RX_PN_GROUP + 1][6];
     ULONG              ru_RandCtr;
     ULONG              ru_RxReplays, ru_RxUndecrypted;
 

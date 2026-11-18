@@ -298,7 +298,7 @@ static BOOL install_gtk(struct RtwUnit *u, const UBYTE *kd, ULONG len, const UBY
             UBYTE keyid = p[6] & 3;
 
             rtw_sec_write_cam(u, keyid, keyid, TRUE, bcast_addr, p + 8);
-            CopyMem((APTR) rsc, u->ru_RxPn[1], 6);
+            CopyMem((APTR) rsc, u->ru_RxPn[RX_PN_GROUP], 6);
             return TRUE;
         }
     }
@@ -378,7 +378,7 @@ void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len)
                    NULL, NULL, 0);
         rtw_sec_write_cam(u, RTW_CAM_PAIRWISE, 0, FALSE, u->ru_Bssid, u->ru_Ptk + 32);
         memset(u->ru_TxPn, 0, 6);
-        memset(u->ru_RxPn[0], 0, 6);
+        memset(u->ru_RxPn, 0, RX_PN_GROUP * 6);
         u->ru_TxKey = TRUE;
         if(!install_gtk(u, kd, kdl, p + EK_RSC))
             psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "EAPOL msg 3 without a GTK.");
@@ -439,7 +439,11 @@ LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key
             return RTW_EINVAL;
         rtw_sec_write_cam(u, RTW_CAM_PAIRWISE, 0, FALSE, u->ru_Bssid, key);
         memset(u->ru_TxPn, 0, 6);
-        CopyMem((APTR) rsc, u->ru_RxPn[0], 6);
+        {
+            UWORD t;
+            for(t = 0; t < RX_PN_GROUP; t++)
+                CopyMem((APTR) rsc, u->ru_RxPn[t], 6);
+        }
         u->ru_TxKey = TRUE;
         if(!u->ru_PortOpen)
         {
@@ -449,7 +453,7 @@ LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key
         }
     } else {
         rtw_sec_write_cam(u, (UBYTE) index, (UBYTE) index, TRUE, bcast_addr, key);
-        CopyMem((APTR) rsc, u->ru_RxPn[1], 6);
+        CopyMem((APTR) rsc, u->ru_RxPn[RX_PN_GROUP], 6);
     }
     return RTW_OK;
 }

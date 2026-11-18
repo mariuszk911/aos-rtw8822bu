@@ -22,8 +22,16 @@
 #define PORT0_NETTYPE   0x0100
 #define PORT0_NETMASK   0x30000
 #define PORT0_AID       0x06a8
-#define RA_MASK_OFDM_RATES 0x00ff0
-#define RA_MASK_CCK_IN_BG  0x00005
+#define RA_MASK_OFDM_RATES    0x00ff0
+#define RA_MASK_CCK_IN_BG     0x00005
+#define RA_MASK_HT_RATES_2SS  0xffff000UL     /* MCS 0-15 */
+#define RA_MASK_CCK_IN_HT     0x00005
+#define RA_MASK_OFDM_IN_HT_2G 0x00010
+#define RA_MASK_OFDM_IN_HT_5G 0x00030
+
+#define WLAN_EID_HT_CAP       45
+#define WLAN_EID_VENDOR       221
+#define HT_CAP_SGI_20         0x0020
 
 #define RCR_CBSSID_BCN  BIT(7)
 #define RCR_CBSSID_DATA BIT(6)
@@ -98,9 +106,61 @@ static LONG send_auth(struct RtwUnit *u)
     return rtw_tx_mgmt(u, f, n);
 }
 
+static const UBYTE *net_ie(const struct RtwNet *net, UBYTE id)
+{
+    const UBYTE *ie = net->ies, *end = net->ies + net->ie_len;
+
+    for(; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1])
+        if(ie[0] == id)
+            return ie;
+    return NULL;
+}
+
+/* WMM information or parameter element: dd .. 00 50 f2 02 00|01 */
+static BOOL net_has_wmm(const struct RtwNet *net)
+{
+    const UBYTE *ie = net->ies, *end = net->ies + net->ie_len;
+
+    for(; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1])
+        if(ie[0] == WLAN_EID_VENDOR && ie[1] >= 7 && ie[2] == 0x00 && ie[3] == 0x50 &&
+           ie[4] == 0xf2 && ie[5] == 0x02 && ie[6] <= 1)
+            return TRUE;
+    return FALSE;
+}
+
+/* the AP's HT capabilities element (26 bytes of payload), if any */
+static const UBYTE *net_ht_cap(const struct RtwNet *net)
+{
+    const UBYTE *ie = net_ie(net, WLAN_EID_HT_CAP);
+
+    return ie && ie[1] >= 26 ? ie + 2 : NULL;
+}
+
+/* HT capabilities we announce (rtw_init_ht_cap for the 8822B, 20 MHz only):
+   SM power save disabled, short GI 20, RX STBC 1 stream, 3839-byte A-MSDU,
+   64 KB A-MPDU / 8 us spacing, MCS 0-15. We never accept a block-ack
+   session, so the AP sends single MPDUs (and maybe A-MSDUs). */
+static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
+{
+    UWORD cap = 0x000c | HT_CAP_SGI_20 | 0x0100;
+    ULONG n = 0;
+
+    f[n++] = WLAN_EID_HT_CAP;
+    f[n++] = 26;
+    f[n++] = cap; f[n++] = cap >> 8;
+    f[n++] = 0x03 | (6 << 2);                    /* A-MPDU parameters */
+    memset(f + n, 0, 16);
+    f[n] = 0xff;                                 /* RX MCS 0-7, 8-15 with 2 paths */
+    f[n + 1] = u->ru_RfPaths > 1 ? 0xff : 0x00;
+    f[n + 12] = 0x01;                            /* TX MCS set defined */
+    n += 16;
+    memset(f + n, 0, 2 + 4 + 1);                 /* ext caps, TxBF, ASEL */
+    return n + 7;
+}
+
 static LONG send_assoc_req(struct RtwUnit *u)
 {
-    UBYTE f[24 + 4 + 34 + 10 + 6 + 24];
+    UBYTE f[24 + 4 + 34 + 10 + 6 + sizeof(u->ru_RsnIe) + 28 + 9];
     struct RtwNet *net = &u->ru_CurNet;
     ULONG n = mgmt_header(u, f, 0x0);
     UWORD capab, i, first, count;
@@ -134,7 +194,86 @@ static LONG send_assoc_req(struct RtwUnit *u)
         CopyMem(u->ru_RsnIe, f + n, u->ru_RsnIeLen);
         n += u->ru_RsnIeLen;
     }
+    if(u->ru_Ht)
+        n += put_ht_cap(u, f + n);
+    if(u->ru_Qos)
+    {
+        /* WMM information element, no U-APSD */
+        static const UBYTE wmm[9] = { WLAN_EID_VENDOR, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };
+        CopyMem((APTR) wmm, f + n, 9);
+        n += 9;
+    }
     return rtw_tx_mgmt(u, f, n);
+}
+
+/* ADDBA request -> response "declined" (37): no RX reordering here, so
+   the AP keeps sending single MPDUs instead of retrying the request */
+static void send_addba_decline(struct RtwUnit *u, const UBYTE *req)
+{
+    UBYTE f[24 + 9];
+    ULONG n = mgmt_header(u, f, 0xd);
+
+    f[n++] = 3;                          /* category: block ack */
+    f[n++] = 1;                          /* ADDBA response */
+    f[n++] = req[2];                     /* dialog token */
+    f[n++] = 37; f[n++] = 0;             /* status: request declined */
+    f[n++] = req[3]; f[n++] = req[4];    /* BA parameter set, as asked */
+    f[n++] = 0; f[n++] = 0;              /* timeout */
+    rtw_tx_mgmt(u, f, n);
+}
+
+/* ADDBA request for TID 0, immediate policy, 64-frame window, starting at
+   the next data sequence number (mac80211 ieee80211_send_addba_request) */
+static void send_addba_req(struct RtwUnit *u)
+{
+    UBYTE f[24 + 9];
+    ULONG n = mgmt_header(u, f, 0xd);
+    UWORD param = BIT(1) | (0 << 2) | (64 << 6), ssn = ((u->ru_TxSeq + 1) & 0xfff) << 4;
+
+    u->ru_BaToken++;
+    f[n++] = 3;                          /* category: block ack */
+    f[n++] = 0;                          /* ADDBA request */
+    f[n++] = u->ru_BaToken;
+    f[n++] = param; f[n++] = param >> 8;
+    f[n++] = 0; f[n++] = 0;              /* no timeout */
+    f[n++] = ssn; f[n++] = ssn >> 8;
+    rtw_tx_mgmt(u, f, n);
+}
+
+static void ba_action(struct RtwUnit *u, const UBYTE *body, ULONG blen)
+{
+    switch(body[1])
+    {
+        case 0:                                        /* ADDBA request from the AP */
+            if(blen >= 9)
+                send_addba_decline(u, body);
+            break;
+
+        case 1:                                        /* ADDBA response to ours */
+            if(blen >= 9 && u->ru_BaState == BA_PENDING && body[2] == u->ru_BaToken &&
+               ((body[5] >> 2) & 0xf) == 0)
+            {
+                UWORD status = body[3] | (body[4] << 8);
+
+                u->ru_BaState = status ? BA_OFF : BA_ON;
+                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                               "TX block ack on TID 0 %s (status %ld, window %ld).",
+                               status ? (STRPTR) "refused" : (STRPTR) "on", (ULONG) status,
+                               (ULONG) ((body[5] | (body[6] << 8)) >> 6));
+            }
+            break;
+
+        case 2:                                        /* DELBA */
+            /* parameter set: bit 11 initiator, bits 12-15 TID. The AP
+               ending our TX session is the recipient: initiator = 0 */
+            if(blen >= 6 && ((body[3] >> 4) & 0xf) == 0 && !(body[3] & 0x08) &&
+               u->ru_BaState == BA_ON)
+            {
+                u->ru_BaState = BA_OFF;
+                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "TX block ack on TID 0 ended by the AP.");
+            }
+            break;
+    }
 }
 
 static void send_deauth(struct RtwUnit *u, UWORD reason)
@@ -186,6 +325,20 @@ void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
                 u->ru_JoinState = STA_FAILED;
             else
             {
+                const UBYTE *ie = body + 6, *end = body + blen;
+                BOOL wmm = FALSE, ht = FALSE;
+
+                /* QoS/HT only if the AP confirms them in its response */
+                for(; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1])
+                {
+                    if(ie[0] == WLAN_EID_HT_CAP)
+                        ht = TRUE;
+                    else if(ie[0] == WLAN_EID_VENDOR && ie[1] >= 7 && ie[2] == 0x00 &&
+                            ie[3] == 0x50 && ie[4] == 0xf2 && ie[5] == 0x02 && ie[6] <= 1)
+                        wmm = TRUE;
+                }
+                u->ru_Qos = u->ru_Qos && wmm;
+                u->ru_Ht = u->ru_Ht && wmm && ht;
                 u->ru_Aid = (body[4] | (body[5] << 8)) & 0x3fff;
                 u->ru_JoinState = STA_ASSOC_OK;
             }
@@ -204,6 +357,12 @@ void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
                                (ULONG) u->ru_JoinStatus);
                 rtw_sta_leave(u, FALSE);
             }
+            break;
+
+        case 0xd:                                      /* action */
+            if(u->ru_Associated && blen >= 2 && body[0] == 3 &&
+               !(hdr[1] & 0x40) && !memcmp(hdr + 4, u->ru_CurAddr, 6))
+                ba_action(u, body, blen);
             break;
 
         case 0x8:                                      /* beacon */
@@ -260,12 +419,30 @@ static ULONG ap_rate_mask(const struct RtwNet *net)
     return mask;
 }
 
-/* rtw_update_sta_info() + rtw_fw_send_ra_info() for a legacy (11a/b/g) AP */
+/* rtw_update_sta_info() + rtw_fw_send_ra_info(): legacy or HT 20 MHz */
 static void send_ra_info(struct RtwUnit *u)
 {
-    ULONG mask = u->ru_RaMask, rate_id;
+    ULONG mask = u->ru_RaMask, rate_id, sgi = 0;
+    const UBYTE *ht = u->ru_Ht ? net_ht_cap(&u->ru_CurNet) : NULL;
 
-    if(!IS_CH_2G_BAND(u->ru_CurNet.channel))
+    if(ht)
+    {
+        /* the AP's RX MCS set, at most as many streams as we have paths */
+        BOOL two = ht[4] != 0 && u->ru_RfPaths > 1;
+
+        mask |= ((ULONG) ht[3] << 12) | (two ? (ULONG) ht[4] << 20 : 0);
+        if(IS_CH_2G_BAND(u->ru_CurNet.channel))
+        {
+            mask &= RA_MASK_HT_RATES_2SS | RA_MASK_CCK_IN_HT | RA_MASK_OFDM_IN_HT_2G;
+            rate_id = two ? RTW_RATEID_BGN_20M_2SS : RTW_RATEID_BGN_20M_1SS;
+        } else {
+            mask &= RA_MASK_HT_RATES_2SS | RA_MASK_OFDM_IN_HT_5G;
+            rate_id = two ? RTW_RATEID_GN_N2SS : RTW_RATEID_GN_N1SS;
+        }
+        if((ht[0] | (ht[1] << 8)) & HT_CAP_SGI_20)
+            sgi = BIT(23);
+    }
+    else if(!IS_CH_2G_BAND(u->ru_CurNet.channel))
     {
         mask &= RA_MASK_OFDM_RATES;
         rate_id = RTW_RATEID_G;
@@ -276,8 +453,9 @@ static void send_ra_info(struct RtwUnit *u)
         rate_id = RTW_RATEID_BG;
     }
     u->ru_RateId = rate_id;
+    u->ru_RaMask = mask;
     rtw_h2c_mailbox(u, H2C_CMD_RA_INFO | (0UL << 8) /* macid */ | (rate_id << 16) |
-                       (1UL << 21) /* init RA level */ | BIT(30) /* disable PT */,
+                       (1UL << 21) /* init RA level */ | sgi | BIT(30) /* disable PT */,
                     mask);
 }
 
@@ -313,6 +491,23 @@ static void connected(struct RtwUnit *u)
     /* rtw_sta_add(): RA info, then media status connect for MAC ID 0 */
     u->ru_RaMask = ap_rate_mask(&u->ru_CurNet);
     send_ra_info(u);
+
+    /* A-MPDU limits from the AP's HT capabilities (get_tx_ampdu_factor:
+       8 KB << exponent, in units of 2 frames; get_tx_ampdu_density) */
+    u->ru_BaState = BA_IDLE;
+    u->ru_BaTries = 0;
+    u->ru_AmpduFactor = 0;
+    u->ru_AmpduDensity = 0;
+    if(u->ru_Ht)
+    {
+        const UBYTE *ht = net_ht_cap(&u->ru_CurNet);
+
+        if(ht)
+        {
+            u->ru_AmpduFactor = (4 << (ht[2] & 3)) - 1;
+            u->ru_AmpduDensity = (ht[2] >> 2) & 7;
+        }
+    }
     rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | BIT(8) | (0UL << 16), 0);
 
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
@@ -327,11 +522,12 @@ static void connected(struct RtwUnit *u)
     u->ru_JoinState = STA_IDLE;
     u->ru_Associated = TRUE;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                   "Associated with '%s' (%02lx:%02lx:%02lx:%02lx:%02lx:%02lx), channel %ld, AID %ld, %ld dBm.",
+                   "Associated with '%s' (%02lx:%02lx:%02lx:%02lx:%02lx:%02lx), channel %ld, AID %ld, %ld dBm, %s.",
                    (STRPTR) u->ru_CurNet.ssid,
                    (ULONG) u->ru_Bssid[0], (ULONG) u->ru_Bssid[1], (ULONG) u->ru_Bssid[2],
                    (ULONG) u->ru_Bssid[3], (ULONG) u->ru_Bssid[4], (ULONG) u->ru_Bssid[5],
-                   (ULONG) u->ru_CurNet.channel, (ULONG) u->ru_Aid, (LONG) u->ru_CurNet.dbm);
+                   (ULONG) u->ru_CurNet.channel, (ULONG) u->ru_Aid, (LONG) u->ru_CurNet.dbm,
+                   u->ru_Ht ? (STRPTR) "HT" : u->ru_Qos ? (STRPTR) "WMM" : (STRPTR) "legacy");
     /* with WPA2 the link is usable only after the 4-way handshake (wpa.c) */
     if(!u->ru_Wpa || u->ru_ExtSupp)
         rtw_dev_event(u, S2EVENT_CONNECT);
@@ -400,6 +596,23 @@ void rtw_sta_watchdog(struct RtwUnit *u)
         rtw_sta_leave(u, FALSE);
     }
     u->ru_BcnSeen = 0;
+
+    /* TX block ack (A-MPDU) on TID 0 once the port is open: with it the AP
+       drops our hardware retransmissions in its reorder buffer, which it
+       does not reliably do for single MPDUs (rtw88 starts it the same way
+       through mac80211 when traffic flows) */
+    if(u->ru_Associated && u->ru_Ht && u->ru_PortOpen)
+    {
+        if(u->ru_BaState == BA_PENDING && u->ru_BaWait && !--u->ru_BaWait)
+            u->ru_BaState = u->ru_BaTries < 3 ? BA_IDLE : BA_OFF;
+        if(u->ru_BaState == BA_IDLE)
+        {
+            u->ru_BaTries++;
+            u->ru_BaWait = 2;
+            u->ru_BaState = BA_PENDING;
+            send_addba_req(u);
+        }
+    }
 }
 
 /* Join an open network by SSID (and optionally BSSID). Uses the last scan
@@ -442,6 +655,10 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
 
     CopyMem(net, &u->ru_CurNet, sizeof(*net));
     CopyMem(net->bssid, u->ru_Bssid, 6);
+    /* WMM when the AP offers it (QoS data, per-TID duplicate detection at
+       the AP); HT only together with WMM, as 802.11n requires */
+    u->ru_Qos = net_has_wmm(net);
+    u->ru_Ht = u->ru_Qos && net_ht_cap(net) != NULL;
     rtw_set_channel(u, net->channel, RTW_CHANNEL_WIDTH_20);
     /* calibrate on the operating channel before talking to the AP
        (rtw88: need_rfk -> mgd_prepare_tx -> phy_calibration) */

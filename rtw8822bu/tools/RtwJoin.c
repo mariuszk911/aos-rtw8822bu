@@ -3,7 +3,7 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N
  *   RtwJoin MyNet            join the open network "MyNet"
  *   RtwJoin MyNet PASS xyz   join a WPA2-PSK (CCMP) network
  *   RtwJoin                  show the current link
@@ -11,6 +11,7 @@
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
  *   RtwJoin ARP 10.0.0.1 FROM 10.0.0.9   ARP request, waits for the (unicast) reply
+ *   RtwJoin PING 10.0.0.1 FROM 10.0.0.9 COUNT 100 SIZE 1400   echo test, counts duplicates
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -188,7 +189,7 @@ static void listen(struct IOSana2Req *io, struct MsgPort *port, ULONG secs)
 
 /* DHCPDISCOVER as an IP packet (S2_BROADCAST, type 0x0800); wait for an
    offer with CMD_READ. Exercises TX, RX and buffer management. */
-static UBYTE txbuf[400];
+static UBYTE txbuf[1600];
 
 static UWORD ip_csum(const UBYTE *p, ULONG n)
 {
@@ -420,23 +421,73 @@ static BOOL arp_resolve(struct IOSana2Req *io, const UBYTE *src, const UBYTE *ta
 
 /* ICMP echo through the driver (no TCP/IP stack): counts replies and
    duplicates per sequence number */
-static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target, ULONG count)
+static void post_read(struct IOSana2Req *rio)
 {
-    UBYTE mac[6], replies[64];
+    rio->ios2_Req.io_Command = CMD_READ;
+    rio->ios2_Req.io_Flags = 0;
+    rio->ios2_PacketType = 0x0800;
+    rio->ios2_Data = rxbuf;
+    SendIO((struct IORequest *) rio);
+}
+
+/* ARP reply "src is at our MAC" to the target: we have no IP stack on this
+   interface, so this keeps the target's ARP entry for us alive */
+static void arp_announce(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target,
+                         const UBYTE *tmac)
+{
+    static UBYTE a[28];
+
+    io->ios2_Req.io_Command = S2_GETSTATIONADDRESS;
+    io->ios2_Req.io_Flags = 0;
+    DoIO((struct IORequest *) io);
+    memset(a, 0, sizeof(a));
+    a[1] = 1; a[2] = 0x08; a[4] = 6; a[5] = 4; a[7] = 2;
+    CopyMem(io->ios2_SrcAddr, a + 8, 6);
+    CopyMem((APTR) src, a + 14, 4);
+    CopyMem((APTR) tmac, a + 18, 6);
+    CopyMem((APTR) target, a + 24, 4);
+    io->ios2_Req.io_Command = CMD_WRITE;
+    io->ios2_PacketType = 0x0806;
+    CopyMem((APTR) tmac, io->ios2_DstAddr, 6);
+    io->ios2_Data = a;
+    io->ios2_DataLength = 28;
+    DoIO((struct IORequest *) io);
+}
+
+static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target,
+                      ULONG count, ULONG size)
+{
+    UBYTE mac[6], replies[250];
     UBYTE *ip = txbuf, *ic = txbuf + 20;
-    ULONG i, j, ticks, got = 0, dups = 0, len = 20 + 8 + 56;
+    struct MsgPort *rport;
+    struct IOSana2Req *rio;
+    ULONG i, j, ticks, got = 0, dups = 0, len;
     UWORD c;
 
-    if(count > 64)
-        count = 64;
+    if(count > 250)
+        count = 250;
+    if(size < 8 || size > 1472)
+        size = 56;
+    len = 20 + 8 + size;
     if(!arp_resolve(io, src, target, mac))
     {
         PutStr("No ARP reply from the target.\n");
         return;
     }
-    memset(replies, 0, sizeof(replies));
-    for(i = 0; i < count; i++)
+    if(!(rport = CreateMsgPort()))
+        return;
+    if(!(rio = (struct IOSana2Req *) CreateIORequest(rport, sizeof(*rio))))
     {
+        DeleteMsgPort(rport);
+        return;
+    }
+    CopyMem(io, rio, sizeof(*rio));
+    rio->ios2_Req.io_Message.mn_ReplyPort = rport;
+    post_read(rio);
+    memset(replies, 0, sizeof(replies));
+    for(i = 0; i < count && !(SetSignal(0, 0) & SIGBREAKF_CTRL_C); i++)
+    {
+        arp_announce(io, src, target, mac);
         memset(txbuf, 0, len);
         ip[0] = 0x45; ip[2] = len >> 8; ip[3] = len; ip[4] = 0x52; ip[5] = i;
         ip[8] = 64; ip[9] = 1;
@@ -444,9 +495,9 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
         CopyMem((APTR) target, ip + 16, 4);
         c = ip_csum(ip, 20); ip[10] = c >> 8; ip[11] = c;
         ic[0] = 8; ic[4] = 0x52; ic[5] = 0x54; ic[7] = i;    /* echo, id 0x5254, seq i */
-        for(j = 8; j < 64; j++)
+        for(j = 8; j < 8 + size; j++)
             ic[j] = j;
-        c = ip_csum(ic, 64); ic[2] = c >> 8; ic[3] = c;
+        c = ip_csum(ic, 8 + size); ic[2] = c >> 8; ic[3] = c;
 
         io->ios2_Req.io_Command = CMD_WRITE;
         io->ios2_Req.io_Flags = 0;
@@ -459,27 +510,17 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
             Printf("Send %ld failed: error %ld\n", i, (LONG) io->ios2_Req.io_Error);
             continue;
         }
-        /* collect replies for 300 ms */
+        /* collect replies for 300 ms; the read stays queued all the time */
         for(ticks = 0; ticks < TICKS_PER_SECOND * 3 / 10; )
         {
-            io->ios2_Req.io_Command = CMD_READ;
-            io->ios2_Req.io_Flags = 0;
-            io->ios2_PacketType = 0x0800;
-            io->ios2_Data = rxbuf;
-            SendIO((struct IORequest *) io);
-            while(!CheckIO((struct IORequest *) io) && ticks < TICKS_PER_SECOND * 3 / 10)
+            if(!CheckIO((struct IORequest *) rio))
             {
                 Delay(1);
                 ticks++;
+                continue;
             }
-            if(!CheckIO((struct IORequest *) io))
-            {
-                AbortIO((struct IORequest *) io);
-                WaitIO((struct IORequest *) io);
-                break;
-            }
-            WaitIO((struct IORequest *) io);
-            if(!io->ios2_Req.io_Error && rxbuf[9] == 1 && rxbuf[20] == 0 &&
+            WaitIO((struct IORequest *) rio);
+            if(!rio->ios2_Req.io_Error && rxbuf[9] == 1 && rxbuf[20] == 0 &&
                rxbuf[24] == 0x52 && rxbuf[25] == 0x54 && rxbuf[27] < count)
             {
                 if(replies[rxbuf[27]]++)
@@ -487,9 +528,31 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
                 else
                     got++;
             }
+            post_read(rio);
         }
     }
-    Printf("PING: %ld sent, %ld answered, %ld duplicate replies\n", count, got, dups);
+    /* late replies */
+    Delay(TICKS_PER_SECOND);
+    while(CheckIO((struct IORequest *) rio))
+    {
+        WaitIO((struct IORequest *) rio);
+        if(!rio->ios2_Req.io_Error && rxbuf[9] == 1 && rxbuf[20] == 0 &&
+           rxbuf[24] == 0x52 && rxbuf[25] == 0x54 && rxbuf[27] < count)
+        {
+            if(replies[rxbuf[27]]++)
+                dups++;
+            else
+                got++;
+        }
+        post_read(rio);
+        Delay(TICKS_PER_SECOND / 5);
+    }
+    AbortIO((struct IORequest *) rio);
+    WaitIO((struct IORequest *) rio);
+    DeleteIORequest((struct IORequest *) rio);
+    DeleteMsgPort(rport);
+    count = i;
+    Printf("PING: %ld sent (%ld bytes), %ld answered, %ld duplicate replies\n", count, size, got, dups);
     for(i = 0; i < count; i++)
         if(replies[i] != 1)
             Printf("  seq %ld: %ld replies\n", i, (ULONG) replies[i]);
@@ -517,7 +580,7 @@ static BOOL parse_ip(const char *s, UBYTE *ip)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[14] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
@@ -526,7 +589,7 @@ int main(void)
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -592,7 +655,8 @@ int main(void)
                        !parse_ip(args[10] ? (const char *) args[10] : "0.0.0.0", from))
                         PutStr("PING and FROM must be IPv4 addresses\n");
                     else
-                        ping_test(io, from, target, args[12] ? *(LONG *) args[12] : 20);
+                        ping_test(io, from, target, args[12] ? *(LONG *) args[12] : 20,
+                                  args[13] ? *(LONG *) args[13] : 56);
                 }
                 if(args[9] && rc == RETURN_OK)
                 {

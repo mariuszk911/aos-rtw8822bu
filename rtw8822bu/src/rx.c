@@ -82,12 +82,61 @@ static void rtw_rx_c2h(struct RtwUnit *u, const UBYTE *c2h, ULONG len)
 }
 
 /* Data frame from the AP (FromDS) -> Ethernet II / 802.3 frame. */
+/* One MSDU (LLC payload at p) from DA/SA: SNAP -> Ethernet II, EAPOL to the
+   handshake, port control, then to the readers. Needs ETH_HLEN bytes of
+   scratch space in front of p; da/sa must not live there. */
+static void rx_msdu(struct RtwUnit *u, const UBYTE *da, const UBYTE *sa, UBYTE *p, ULONG plen)
+{
+    UBYTE *eth;
+
+    /* RFC 1042 / bridge-tunnel SNAP header -> Ethernet II */
+    if(plen >= 8 && p[0] == 0xaa && p[1] == 0xaa && p[2] == 0x03 &&
+       p[3] == 0x00 && p[4] == 0x00 &&
+       ((p[5] == 0x00 && !(p[6] == 0x80 && p[7] == 0xf3) && !(p[6] == 0x81 && p[7] == 0x37)) ||
+        p[5] == 0xf8))
+    {
+        /* 802.1X: EAPOL goes to the handshake, nothing else passes until
+           the keys are installed */
+        if(p[6] == 0x88 && p[7] == 0x8e)
+        {
+            /* our own supplicant, or pass it on to WirelessManager */
+            if(!u->ru_ExtSupp)
+            {
+                rtw_wpa_rx_eapol(u, p + 8, plen - 8);
+                return;
+            }
+        }
+        else if(!u->ru_PortOpen)
+            return;
+        eth = p + 8 - ETH_HLEN;
+        eth[12] = p[6];
+        eth[13] = p[7];
+        plen -= 8;
+    } else {
+        if(!u->ru_PortOpen)
+            return;
+        /* anything else is passed on as 802.3 with a length field */
+        eth = p - ETH_HLEN;
+        eth[12] = plen >> 8;
+        eth[13] = plen;
+    }
+    if(plen + ETH_HLEN > ETH_MAXFRAME)
+    {
+        u->ru_Stats.BadData++;
+        return;
+    }
+    /* eth[] overlaps the 802.11 header, which is why DA/SA were saved */
+    CopyMem((APTR) da, eth, 6);
+    CopyMem((APTR) sa, eth + 6, 6);
+    rtw_rx_deliver(u, eth, plen + ETH_HLEN);
+}
+
 static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted)
 {
     UBYTE fc0 = hdr[0], fc1 = hdr[1], subtype = fc0 >> 4;
     BOOL qos = (subtype & 0x8) != 0;
     UBYTE da[6], sa[6];
-    UBYTE *p, *eth;
+    UBYTE *p;
     ULONG hdrlen, plen, idx, tail = 0;
     UWORD seqctrl;
 
@@ -133,12 +182,6 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
         u->ru_RxFrag++;
         return;
     }
-    /* no A-MSDU deaggregation yet */
-    if(qos && (hdr[24] & 0x80))
-    {
-        u->ru_Stats.BadData++;
-        return;
-    }
     if(fc1 & FC1_PROTECTED)
     {
         /* decrypted by the hardware: the CCMP header follows the 802.11
@@ -159,8 +202,8 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
         }
         pn[0] = iv[0]; pn[1] = iv[1];
         pn[2] = iv[4]; pn[3] = iv[5]; pn[4] = iv[6]; pn[5] = iv[7];
-        /* replay protection: PN must grow, per key (pairwise / group) */
-        last = u->ru_RxPn[(hdr[4] & 1) ? 1 : 0];
+        /* replay protection: PN must grow, per group key / pairwise TID */
+        last = u->ru_RxPn[(hdr[4] & 1) ? RX_PN_GROUP : idx];
         for(i = 5; i >= 0 && pn[i] == last[i]; i--)
             ;
         if(i < 0 || pn[i] < last[i])
@@ -179,53 +222,55 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
         return;
     }
 
-    CopyMem(hdr + 4, da, 6);
-    CopyMem(hdr + 16, sa, 6);
     p = hdr + hdrlen;
     if(len < hdrlen + tail + 4)
         return;
     plen = len - 4 - tail - hdrlen;           /* FCS is appended (BIT_APP_FCS) */
 
-    /* RFC 1042 / bridge-tunnel SNAP header -> Ethernet II */
-    if(plen >= 8 && p[0] == 0xaa && p[1] == 0xaa && p[2] == 0x03 &&
-       p[3] == 0x00 && p[4] == 0x00 &&
-       ((p[5] == 0x00 && !(p[6] == 0x80 && p[7] == 0xf3) && !(p[6] == 0x81 && p[7] == 0x37)) ||
-        p[5] == 0xf8))
+    if(qos && (hdr[24] & 0x80))
     {
-        /* 802.1X: EAPOL goes to the handshake, nothing else passes until
-           the keys are installed */
-        if(p[6] == 0x88 && p[7] == 0x8e)
+        /* A-MSDU: subframes of DA, SA, length, LLC payload, padded to 4.
+           Each is delivered before the next one's header gets overwritten.
+           The A-MSDU bit is not covered by the CCMP MIC (no SPP A-MSDU), so
+           drop what an attacker could build by flipping it (FragAttacks,
+           CVE-2020-24588, as ieee80211_amsdu_to_8023s): group-addressed
+           A-MSDUs, a first subframe DA that is really an LLC/SNAP header,
+           and subframes not addressed to us. */
+        static const UBYTE snap_da[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
+
+        if((hdr[4] & 1) || (plen >= 6 && !memcmp(p, snap_da, 6)))
         {
-            /* our own supplicant, or pass it on to WirelessManager */
-            if(!u->ru_ExtSupp)
-            {
-                rtw_wpa_rx_eapol(u, p + 8, plen - 8);
-                return;
-            }
+            u->ru_Stats.BadData++;
+            return;
         }
-        else if(!u->ru_PortOpen)
-            return;
-        eth = p + 8 - ETH_HLEN;
-        eth[12] = p[6];
-        eth[13] = p[7];
-        plen -= 8;
-    } else {
-        if(!u->ru_PortOpen)
-            return;
-        /* anything else is passed on as 802.3 with a length field */
-        eth = p - ETH_HLEN;
-        eth[12] = plen >> 8;
-        eth[13] = plen;
-    }
-    if(plen + ETH_HLEN > ETH_MAXFRAME)
-    {
-        u->ru_Stats.BadData++;
+        while(plen >= ETH_HLEN)
+        {
+            ULONG sub = ((ULONG) p[12] << 8) | p[13], step;
+
+            if(sub + ETH_HLEN > plen)
+            {
+                u->ru_Stats.BadData++;
+                break;
+            }
+            if(!(p[0] & 1) && memcmp(p, u->ru_CurAddr, 6))
+            {
+                u->ru_Stats.BadData++;
+                break;
+            }
+            CopyMem(p, da, 6);
+            CopyMem(p + 6, sa, 6);
+            rx_msdu(u, da, sa, p + ETH_HLEN, sub);
+            step = (ETH_HLEN + sub + 3) & ~3UL;
+            if(step >= plen)
+                break;
+            p += step;
+            plen -= step;
+        }
         return;
     }
-    /* eth[] overlaps the 802.11 header, which is why DA/SA were saved */
-    CopyMem(da, eth, 6);
-    CopyMem(sa, eth + 6, 6);
-    rtw_rx_deliver(u, eth, plen + ETH_HLEN);
+    CopyMem(hdr + 4, da, 6);
+    CopyMem(hdr + 16, sa, 6);
+    rx_msdu(u, da, sa, p, plen);
 }
 
 static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm, BOOL decrypted)

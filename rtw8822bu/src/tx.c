@@ -62,8 +62,11 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
     put_le32(d + 4, (ULONG) ti->macid | ((ULONG) (ti->qsel & 0x1f) << 8) |
                     ((ULONG) (ti->rate_id & 0x1f) << 16) |
                     ((ULONG) (ti->sec_type & 3) << 22));
-    put_le32(d + 8, ti->report ? BIT(19) : 0);                    /* SPE_RPT */
-    put_le32(d + 12, (ti->use_rate ? BIT(8) : 0) | (ti->use_rate ? BIT(10) : 0));
+    put_le32(d + 8, (ti->report ? BIT(19) : 0) |                  /* SPE_RPT */
+                    (ti->ampdu_en ? BIT(12) : 0) |                 /* AGG_EN */
+                    ((ULONG) (ti->ampdu_density & 7) << 20));      /* AMPDU_DEN */
+    put_le32(d + 12, (ti->use_rate ? BIT(8) : 0) | (ti->use_rate ? BIT(10) : 0) |
+                     ((ULONG) (ti->ampdu_factor & 0x1f) << 17));   /* MAX_AGG_NUM */
     put_le32(d + 16, ti->rate & 0x7f);
     put_le32(d + 24, ti->sn);                                     /* SW_DEFINE */
     put_le32(d + 28, 1UL << 24);                                  /* DMA_TXAGG_NUM */
@@ -116,22 +119,23 @@ LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len)
 /* Data frames                                                         */
 
 #define WLAN_HDR_LEN 24
+#define QOS_HDR_LEN  26                    /* + QoS control */
 #define CCMP_HDR_LEN 8
 #define SNAP_LEN     8
 
-/* Layout in ru_TxBuf: [desc 48][802.11 header 24][CCMP header 8][SNAP 8][payload].
-   Without encryption the header (and descriptor) start 8 bytes later, so
-   the payload is always at the same place.
+/* Layout in ru_TxBuf: [desc 48][802.11 header 24/26][CCMP header 8][SNAP 8][payload].
+   A shorter header (no QoS control, no encryption) and its descriptor
+   start later, so the payload is always at the same place.
    Where the caller copies the payload of an Ethernet frame with this type: */
 UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type)
 {
-    return u->ru_TxBuf + TX_DESC_SIZE + WLAN_HDR_LEN + CCMP_HDR_LEN +
+    return u->ru_TxBuf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN +
            (type > ETH_DATA_MAX ? SNAP_LEN : 0);
 }
 
 ULONG rtw_tx_data_max(void)
 {
-    return RTW_TXBUF_SIZE - TX_DESC_SIZE - WLAN_HDR_LEN - CCMP_HDR_LEN - SNAP_LEN;
+    return RTW_TXBUF_SIZE - TX_DESC_SIZE - QOS_HDR_LEN - CCMP_HDR_LEN - SNAP_LEN;
 }
 
 /* Send the payload placed at rtw_tx_data_buf(u, type) as a data frame to
@@ -139,16 +143,17 @@ ULONG rtw_tx_data_max(void)
 LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
 {
     struct RtwTxInfo ti;
-    BOOL enc = u->ru_TxKey;
-    UBYTE *f = u->ru_TxBuf + TX_DESC_SIZE + (enc ? 0 : CCMP_HDR_LEN);
-    UBYTE *body = u->ru_TxBuf + TX_DESC_SIZE + WLAN_HDR_LEN + CCMP_HDR_LEN;
-    ULONG len = WLAN_HDR_LEN + (enc ? CCMP_HDR_LEN : 0) + plen;
+    BOOL enc = u->ru_TxKey, qos = u->ru_Qos;
+    ULONG hdrlen = qos ? QOS_HDR_LEN : WLAN_HDR_LEN;
+    UBYTE *body = u->ru_TxBuf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN;
+    UBYTE *f = body - (enc ? CCMP_HDR_LEN : 0) - hdrlen;
+    ULONG len = hdrlen + (enc ? CCMP_HDR_LEN : 0) + plen;
 
     if(!u->ru_Associated)
         return RTW_EINVAL;
 
-    memset(f, 0, WLAN_HDR_LEN);
-    f[0] = 0x08;                          /* data */
+    memset(f, 0, hdrlen);
+    f[0] = qos ? 0x88 : 0x08;             /* (QoS) data; QoS control: TID 0, normal ack */
     f[1] = 0x01 | (enc ? 0x40 : 0);       /* ToDS, Protected */
     CopyMem(u->ru_Bssid, f + 4, 6);
     CopyMem(u->ru_CurAddr, f + 10, 6);
@@ -164,7 +169,7 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     {
         /* CCMP header with the next packet number (rtw88 lets mac80211
            generate the IV; the hardware encrypts and appends the MIC) */
-        UBYTE *pn = u->ru_TxPn, *iv = f + WLAN_HDR_LEN;
+        UBYTE *pn = u->ru_TxPn, *iv = f + hdrlen;
         int i;
 
         for(i = 0; i < 6 && !++pn[i]; i++)
@@ -181,14 +186,30 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     ti.rate = DESC_RATE6M;
     /* software sequence number in header and descriptor (w9), EN_HWSEQ
        off: what rtw88 sends for data frames in a usbmon capture. Suspected
-       reason why the AP ignored our CCMP frames with the hardware counter. */
+       reason why the AP ignored our CCMP frames with the hardware counter.
+       Everything goes on TID 0, so one counter serves QoS data too. */
     u->ru_TxSeq = (u->ru_TxSeq + 1) & 0xfff;
     ti.seq = u->ru_TxSeq;
     f[22] = (UBYTE) (u->ru_TxSeq << 4);
     f[23] = (UBYTE) (u->ru_TxSeq >> 4);
     ti.sec_type = enc ? 3 : 0;            /* 3 = AES (rtw_tx_pkt_info_update_sec) */
+    /* with a block-ack session the MAC aggregates and handles the BA window
+       and BAR itself (rtw_tx_data_pkt_info_update, IEEE80211_TX_CTL_AMPDU) */
+    if(u->ru_BaState == BA_ON)
+    {
+        ti.ampdu_en = TRUE;
+        ti.ampdu_factor = u->ru_AmpduFactor;
+        ti.ampdu_density = u->ru_AmpduDensity;
+    }
     /* CCX TX reports (ti.report, C2H 0x03, logged by rx.c) did not arrive
        on hardware with SPE_RPT alone; not requested until that is solved */
+    /* without QoS control the descriptor would start 2 bytes off a 4-byte
+       boundary; keep the USB buffer aligned as it always was */
+    if((ULONG) (f - u->ru_TxBuf) & 3)
+    {
+        memmove(f - 2, f, len);
+        f -= 2;
+    }
     if(rtw_tx_frame(u, &ti, f, len))
         return RTW_EBUSY;
     u->ru_Stats.PacketsSent++;
