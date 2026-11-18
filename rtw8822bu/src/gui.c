@@ -23,6 +23,9 @@ struct IntuitionBase *IntuitionBase;
 
 #define GUI_MAX_NETS RTW_MAX_NETS
 
+/* MUI 3.8 (muimaster V19) has all we use; the toolchain's mui.h says 20 */
+#define GUI_MUI_VMIN 19
+
 /* one row of the network list (one per SSID, strongest BSS) */
 struct GuiNet
 {
@@ -707,7 +710,12 @@ static BOOL build_window(struct RtwGui *g)
                             End),
                         End),
                     Child, (IPTR) HGroup,
-                        Child, (IPTR) (g->count_text = TextObject, MUIA_Text_Contents, (IPTR) "", End),
+                        /* sized for the longest text it shows (its width is fixed
+                           from the contents at creation otherwise) */
+                        Child, (IPTR) (g->count_text = TextObject,
+                            MUIA_Text_Contents, (IPTR) "",
+                            MUIA_FixWidthTxt, (IPTR) "48 networks found on 2.4/5 GHz",
+                            End),
                         Child, (IPTR) (g->scan_btn = button("_Scan")),
                         End,
                     End),
@@ -770,7 +778,10 @@ static BOOL build_window(struct RtwGui *g)
         End;
 
     if(!g->app)
+    {
+        psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Settings window: MUI could not create it.");
         return FALSE;
+    }
 
     set(g->dev_text, MUIA_Text_Contents, (IPTR) g->dev_buf);
     set(g->ext_check, MUIA_Selected, ext);
@@ -836,7 +847,10 @@ static void gui_run(struct RtwGui *g)
     set(g->win, MUIA_Window_Open, TRUE);
     get(g->win, MUIA_Window_Open, &open);
     if(!open)
+    {
+        psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Settings window: could not open it.");
         return;
+    }
 
     send_info(g);
     send_cmd(g, CMD_CACHED);
@@ -975,7 +989,7 @@ AROS_UFH0(void, rtwGuiTask)
         g->u = u;
         strncpy(g->devid, u->ru_DevIDString, sizeof(g->devid) - 1);
         memset(g->dis, 2, sizeof(g->dis));
-        if((MUIMasterBase = OpenLibrary(MUIMASTER_NAME, MUIMASTER_VMIN)))
+        if((MUIMasterBase = OpenLibrary(MUIMASTER_NAME, GUI_MUI_VMIN)))
         {
             if((IntuitionBase = (struct IntuitionBase *) OpenLibrary("intuition.library", 39)))
             {
@@ -995,6 +1009,11 @@ AROS_UFH0(void, rtwGuiTask)
                             g->io_info->ios2_Req.io_Device = g->io_cmd->ios2_Req.io_Device;
                             g->io_info->ios2_Req.io_Unit = g->io_cmd->ios2_Req.io_Unit;
                             g->io_info->ios2_BufferManagement = g->io_cmd->ios2_BufferManagement;
+                        } else {
+                            struct Library *ps = g->ps;
+                            psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                                           "Settings window: %s unit %ld did not open (%ld).", (STRPTR) RTW_DEVNAME,
+                                           u->ru_UnitNo, (LONG) g->io_cmd->ios2_Req.io_Error);
                         }
                         if((g->tport = CreateMsgPort()) &&
                            (g->treq = (struct timerequest *) CreateIORequest(g->tport, sizeof(struct timerequest))) &&
@@ -1010,6 +1029,15 @@ AROS_UFH0(void, rtwGuiTask)
                 CloseLibrary((struct Library *) IntuitionBase);
             }
             CloseLibrary(MUIMasterBase);
+        } else {
+            struct Library *ps = OpenLibrary("poseidon.library", 4);
+
+            if(ps)
+            {
+                psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname,
+                               "Settings window needs muimaster.library V%ld.", (ULONG) GUI_MUI_VMIN);
+                CloseLibrary(ps);
+            }
         }
         memset(g, 0, sizeof(*g));       /* the stored PMK (g->cfg) */
         FreeVec(g);

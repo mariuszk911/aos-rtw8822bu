@@ -67,6 +67,8 @@ adapter present) opens a small WiFi manager: status and signal, a network list
   (it never deletes entries: Trident keeps pointers to them), `ALL` shows every class,
   `FULL` ignores marks.
   Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
+- `RtwSettings` (Amiga): open the WiFi settings window from the shell (same as Trident's
+  Settings button on the class). The class must be loaded.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
 - `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
   `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S` — e.g. `RtwJoin MyNet LISTEN SECS 20`;

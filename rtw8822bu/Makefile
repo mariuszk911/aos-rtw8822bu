@@ -31,13 +31,13 @@ LIBDEFS := $(GEN)/$(NAME)_libdefs.h
 OBJS    := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS))) $(OBJ)/class_startup.o $(OBJ)/debug_stubs.o \
 	   $(OBJ)/mui_bases.o $(OBJ)/mui_varargs.o
 
-all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwScan $(BUILD)/RtwJoin
+all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwSettings $(BUILD)/RtwScan $(BUILD)/RtwJoin
 
 $(BUILD)/RtwScan $(BUILD)/RtwJoin: $(BUILD)/%: tools/%.c
 	mkdir -p $(dir $@)
 	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -Iinclude -o $@ $<
 
-$(BUILD)/RtwReload $(BUILD)/RtwLog: $(BUILD)/%: tools/%.c
+$(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwSettings: $(BUILD)/%: tools/%.c
 	mkdir -p $(dir $@)
 	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
 		-include $(POSEIDON_SDK)/support/os3/compat.h -I$(POSEIDON_SDK)/support/os3/include \
