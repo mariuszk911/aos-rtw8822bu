@@ -75,6 +75,11 @@ adapter present) opens a small WiFi manager: status and signal, a network list
   `RtwJoin DHCP` sends a DHCPDISCOVER and prints the offer (end-to-end test without Roadshow),
   `ARP <ip> FROM <ip>` checks unicast replies, `PASS <passphrase>` joins WPA2-PSK networks,
   `SAVE` stores the joined network as the start-up one, `EXTMGR ON|OFF` sets the external-manager flag.
+- `RtwReg` (Amiga, debug): read/write chip registers through private S2_SETOPTIONS tags.
+  `ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N` — e.g. `RtwReg 0x800 COUNT 64`,
+  `RtwReg 0x808 MASK 0xff SET 0x11`, `RtwReg 0x18 RF PATH 1`. `MON <ch> SECS <n>` parks on
+  channel `<ch>` (when not associated; `MON 0` keeps the channel) and logs the PHY RX
+  counters (`rx2s:` lines, CCK/OFDM/HT ok/err of every frame on the channel) to RtwLog.
 - `tools/test_crypto.c` (host): `cc -DRTW_HOST_TEST -Isrc -o test_crypto tools/test_crypto.c src/crypto.c`
   Run it in the foreground: started with `run` through the bridge it never produced output.
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.

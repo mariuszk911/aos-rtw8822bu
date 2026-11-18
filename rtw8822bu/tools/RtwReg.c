@@ -1,0 +1,147 @@
+/*
+ * RtwReg - debug aid for rtw8822bu.device: read/write chip registers and
+ * log the PHY RX counters while parked on a channel.
+ *
+ * Template: ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N
+ *   RtwReg 0x800 COUNT 64           dump 64 BB/MAC registers from 0x800
+ *   RtwReg 0x82c MASK 0xff SET 0x10 masked write, then read back
+ *   RtwReg 0x18 RF PATH 1 COUNT 4   RF registers of path B
+ *   RtwReg MON 1 SECS 20            park on channel 1, log rx2s lines (RtwLog)
+ */
+#include <exec/exec.h>
+#include <dos/dos.h>
+#include <devices/sana2.h>
+#include <devices/sana2wireless.h>
+#include <utility/tagitem.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include "rtw8822bu.h"
+
+const char version[] __attribute__((used)) = "$VER: RtwReg 0.1 (18.11.2026)";
+
+#define MAX_COUNT 1024
+
+static BOOL parse_num(const char *s, ULONG *out)
+{
+    ULONG v = 0, base = 10;
+    int digits = 0;
+
+    if(s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+    else if(s[0] == '$') { base = 16; s++; }
+    for(; *s; s++, digits++)
+    {
+        ULONG d;
+        if(*s >= '0' && *s <= '9') d = *s - '0';
+        else if(base == 16 && *s >= 'a' && *s <= 'f') d = *s - 'a' + 10;
+        else if(base == 16 && *s >= 'A' && *s <= 'F') d = *s - 'A' + 10;
+        else return FALSE;
+        v = v * base + d;
+    }
+    *out = v;
+    return digits > 0;
+}
+
+static BOOL dummy_copy(APTR to, APTR from, LONG n)
+{
+    (void) to; (void) from; (void) n;
+    return FALSE;
+}
+
+int main(void)
+{
+    struct RDArgs *rda;
+    LONG args[10] = { 0 };
+    STRPTR devname = "rtw8822bu.device";
+    ULONG unit = 0, addr = 0, count = 1, mask = 0, value = 0, i;
+    struct MsgPort *port;
+    struct IOSana2Req *io;
+    struct TagItem bufman[3], opts[3];
+    struct RtwRegAccess ra;
+    ULONG *buf;
+    BOOL rf;
+    int rc = RETURN_FAIL;
+
+    if(!(rda = ReadArgs("ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N", args, NULL)))
+    {
+        PrintFault(IoErr(), "RtwReg");
+        return RETURN_FAIL;
+    }
+    rf = args[4] != 0;
+    if((args[0] && !parse_num((const char *) args[0], &addr)) ||
+       (args[2] && !parse_num((const char *) args[2], &mask)) ||
+       (args[3] && !parse_num((const char *) args[3], &value)))
+    {
+        PutStr("ADDR, MASK and SET take numbers (0x.. or $.. for hex)\n");
+        FreeArgs(rda);
+        return RETURN_ERROR;
+    }
+    if(args[3] && !args[2])
+        mask = rf ? 0xfffff : 0xffffffff;
+    if(args[1]) count = *(LONG *) args[1];
+    if(count > MAX_COUNT) count = MAX_COUNT;
+    if(args[8]) devname = (STRPTR) args[8];
+    if(args[9]) unit = *(LONG *) args[9];
+    if(rf)
+        addr = RTWRA_RF | ((args[5] && *(LONG *) args[5]) ? 0x100 : 0) | (addr & 0xff);
+
+    if(!(buf = AllocVec(count * 4, MEMF_CLEAR)))
+    {
+        FreeArgs(rda);
+        return RETURN_FAIL;
+    }
+    if((port = CreateMsgPort()))
+    {
+        if((io = (struct IOSana2Req *) CreateIORequest(port, sizeof(struct IOSana2Req))))
+        {
+            bufman[0].ti_Tag = S2_CopyToBuff;   bufman[0].ti_Data = (ULONG) dummy_copy;
+            bufman[1].ti_Tag = S2_CopyFromBuff; bufman[1].ti_Data = (ULONG) dummy_copy;
+            bufman[2].ti_Tag = TAG_END;
+            io->ios2_BufferManagement = bufman;
+
+            if(!OpenDevice(devname, unit, (struct IORequest *) io, 0))
+            {
+                UWORD n = 0;
+
+                if(args[0])
+                {
+                    ra.ra_Addr = addr;
+                    ra.ra_Mask = mask;
+                    ra.ra_Value = value;
+                    ra.ra_Count = count;
+                    ra.ra_Buf = buf;
+                    opts[n].ti_Tag = RTWINFO_RegAccess; opts[n++].ti_Data = (ULONG) &ra;
+                }
+                if(args[6] || args[7])
+                {
+                    ULONG ch = args[6] ? *(LONG *) args[6] : 0;
+                    ULONG secs = args[7] ? *(LONG *) args[7] : 20;
+                    opts[n].ti_Tag = RTWINFO_PhyMonitor; opts[n++].ti_Data = (ch << 16) | (secs & 0xffff);
+                }
+                opts[n].ti_Tag = TAG_END;
+                io->ios2_Req.io_Command = S2_SETOPTIONS;
+                io->ios2_Data = opts;
+                if(DoIO((struct IORequest *) io))
+                    Printf("S2_SETOPTIONS failed: error %ld\n", (LONG) io->ios2_Req.io_Error);
+                else
+                {
+                    rc = RETURN_OK;
+                    for(i = 0; args[0] && i < count; i++)
+                    {
+                        if(rf)
+                            Printf("RF%lc %02lx: %05lx\n", (addr & 0x100) ? 'B' : 'A',
+                                   (addr + i) & 0xff, buf[i]);
+                        else
+                            Printf("%04lx: %08lx\n", addr + i * 4, buf[i]);
+                    }
+                }
+                CloseDevice((struct IORequest *) io);
+            } else
+                Printf("Cannot open %s unit %ld\n", devname, unit);
+            DeleteIORequest((struct IORequest *) io);
+        }
+        DeleteMsgPort(port);
+    }
+    FreeVec(buf);
+    FreeArgs(rda);
+    return rc;
+}

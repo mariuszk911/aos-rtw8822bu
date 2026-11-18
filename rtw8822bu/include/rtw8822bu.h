@@ -31,4 +31,25 @@
    results instead of scanning (a scan interrupts an existing link) */
 #define RTWINFO_NoScan      (RTWINFO_Dummy + 4)
 
+/* Debug aids (RtwReg). */
+
+/* ULONG (channel << 16) | seconds: log the PHY RX counters (rx2s lines)
+   for that long. With a channel and no link, park on that channel
+   (20 MHz) first. */
+#define RTWINFO_PhyMonitor  (RTWINFO_Dummy + 5)
+
+/* struct RtwRegAccess *: optional masked write, then read ra_Count
+   registers into ra_Buf. RTWRA_RF in ra_Addr addresses RF registers:
+   bit 8 = path, bits 7..0 = RF address (20-bit values). */
+#define RTWINFO_RegAccess   (RTWINFO_Dummy + 6)
+#define RTWRA_RF            0x80000000UL
+struct RtwRegAccess
+{
+    ULONG  ra_Addr;
+    ULONG  ra_Mask;      /* 0: no write */
+    ULONG  ra_Value;     /* written under ra_Mask (shifted to its lowest bit) */
+    ULONG  ra_Count;     /* registers to read (32-bit steps, or RF addresses) */
+    ULONG *ra_Buf;
+};
+
 #endif

@@ -415,6 +415,27 @@ static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
     return TRUE;
 }
 
+/* RTWINFO_RegAccess (RtwReg debug aid) */
+static void reg_access(struct RtwUnit *u, struct RtwRegAccess *ra)
+{
+    ULONG i, addr = ra->ra_Addr & ~RTWRA_RF;
+
+    if(ra->ra_Addr & RTWRA_RF)
+    {
+        UBYTE path = (addr >> 8) & 1;
+
+        if(ra->ra_Mask)
+            rtw_write_rf(u, path, addr & 0xff, ra->ra_Mask, ra->ra_Value);
+        for(i = 0; ra->ra_Buf && i < ra->ra_Count; i++)
+            ra->ra_Buf[i] = rtw_read_rf(u, path, (addr + i) & 0xff, RFREG_MASK);
+    } else {
+        if(ra->ra_Mask)
+            rtw_write32_mask(u, addr, ra->ra_Mask, ra->ra_Value);
+        for(i = 0; ra->ra_Buf && i < ra->ra_Count; i++)
+            ra->ra_Buf[i] = rtw_read32(u, addr + i * 4);
+    }
+}
+
 /* S2_SETOPTIONS: ios2_Data = tag list. S2INFO_SSID (+ optional S2INFO_BSSID)
    joins that network before the request is replied; S2INFO_Disassociate
    leaves. S2EVENT_CONNECT / S2EVENT_DISCONNECT report the outcome too. */
@@ -462,6 +483,23 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
     {
         set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
         return;
+    }
+    if((ti = rtw_find_tag(RTWINFO_RegAccess, tags)) && ti->ti_Data && u->ru_ChipUp)
+        reg_access(u, (struct RtwRegAccess *) ti->ti_Data);
+    if((ti = rtw_find_tag(RTWINFO_PhyMonitor, tags)) && u->ru_ChipUp)
+    {
+        UBYTE ch = (UBYTE) (ti->ti_Data >> 16);
+        ULONG ticks = ((ti->ti_Data & 0xffff) + RTW_WATCHDOG_SECS - 1) / RTW_WATCHDOG_SECS;
+
+        if(ch && !u->ru_Associated && !u->ru_Scanning)
+        {
+            rtw_set_channel(u, ch, RTW_CHANNEL_WIDTH_20);
+            rtw_dig_reset(u);
+        }
+        rtw_rx_stats(u, FALSE);                         /* start from zero */
+        u->ru_PhyLog = ticks > 255 ? 255 : (UBYTE) ticks;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY monitor: channel %ld, %ld s",
+                       (ULONG) u->ru_Channel, (ULONG) u->ru_PhyLog * RTW_WATCHDOG_SECS);
     }
     if(rtw_find_tag(S2INFO_Disassociate, tags))
     {
