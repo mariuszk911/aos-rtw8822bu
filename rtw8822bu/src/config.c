@@ -26,6 +26,8 @@ BOOL rtw_cfg_read_prefs(struct Library *ps, const char *devid, struct RtwCfg *c)
     c->rc_Flags = RTWCF_EXTERNAL | RTWCF_AUTOCONNECT;
     if(!devid || !devid[0])
         return FALSE;
+    /* Forbid() as in cdceth.class; poseidon.library takes its config
+       lock inside, so it is not airtight against a prefs reload */
     Forbid();
     if((pic = psdGetUsbDevCfg((STRPTR) rtw_libname, (STRPTR) devid, NULL)))
     {
@@ -36,6 +38,7 @@ BOOL rtw_cfg_read_prefs(struct Library *ps, const char *devid, struct RtwCfg *c)
             if(len > sizeof(*c) - 8)
                 len = sizeof(*c) - 8;
             CopyMem(((UBYTE *) chunk) + 8, ((UBYTE *) c) + 8, len);
+            memset(chunk, 0, len + 8);              /* holds the PMK */
             psdFreeVec(chunk);
             found = TRUE;
         }
@@ -67,6 +70,8 @@ BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c)
         psdSetUsbDevCfg((STRPTR) rtw_libname, u->ru_DevIDString, NULL, NULL);
         pic = psdGetUsbDevCfg((STRPTR) rtw_libname, u->ru_DevIDString, NULL);
     }
+    /* note: psdSaveCfgToDisk() writes all of Poseidon's prefs, so other
+       unsaved Trident changes are saved too (cdceth.class does the same) */
     if(pic && psdAddCfgEntry(pic, (APTR) c))
     {
         /* the prefs change comes back as UCM_ConfigChangedEvent: with
@@ -118,11 +123,12 @@ void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
     BOOL changed = memcmp(((UBYTE *) &c) + 8, ((UBYTE *) &u->ru_Cfg) + 8, sizeof(c) - 8) != 0;
 
     CopyMem(&c, &u->ru_Cfg, sizeof(c));
+    memset(&c, 0, sizeof(c));
     u->ru_CfgFound = found;
     if(!startup && !changed)
         return;
 
-    if(c.rc_Flags & RTWCF_EXTERNAL)
+    if(u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL)
     {
         if(u->ru_AutoActive)
             psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
@@ -130,7 +136,7 @@ void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
         u->ru_AutoActive = FALSE;
         return;
     }
-    aim_at_cfg(u, &c);
+    aim_at_cfg(u, &u->ru_Cfg);
 }
 
 /* every RTW_WATCHDOG_SECS */
@@ -192,9 +198,19 @@ BOOL rtw_cfg_poll(struct RtwUnit *u)
    that network connected with the credentials it was joined with. */
 void rtw_cfg_joined(struct RtwUnit *u, LONG err, const char *ssid, const UBYTE *bssid)
 {
-    if(err || u->ru_ExtSupp || (u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
+    if(u->ru_ExtSupp || (u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
     {
         u->ru_AutoActive = FALSE;
+        return;
+    }
+    if(err)
+    {
+        /* the join already dropped the old link: go back to the stored
+           network (if auto-connect), not to nothing */
+        u->ru_AutoActive = FALSE;
+        aim_at_cfg(u, &u->ru_Cfg);
+        if(u->ru_AutoActive)
+            u->ru_AutoWait = 1;
         return;
     }
     strncpy(u->ru_AutoSsid, ssid, 32);
@@ -223,12 +239,15 @@ LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external)
         c.rc_Flags |= RTWCF_EXTERNAL;
     else
         c.rc_Flags &= ~RTWCF_EXTERNAL;
-    if(!rtw_cfg_save(u, &c))
+    BOOL ok = rtw_cfg_save(u, &c);
+
+    memset(&c, 0, sizeof(c));
+    if(!ok)
         return RTW_EINVAL;
     if(external)
         u->ru_AutoActive = FALSE;
     else if(!u->ru_AutoActive)
-        aim_at_cfg(u, &c);
+        aim_at_cfg(u, &u->ru_Cfg);
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Use External WirelessManager: %s.",
                    external ? (STRPTR) "on" : (STRPTR) "off");
     return RTW_OK;
@@ -271,19 +290,27 @@ LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid)
         c.rc_Flags |= RTWCF_PMK;
     }
     if(!rtw_cfg_save(u, &c))
+    {
+        memset(&c, 0, sizeof(c));
         return RTW_EINVAL;
+    }
+    memset(&c, 0, sizeof(c));
+    /* built-in mode is on now: keep this network up (rtw_cfg_joined ran
+       before the save, while the external flag was still set) */
+    rtw_cfg_joined(u, RTW_OK, net->ssid, bssid);
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Saved '%s' as the start-up network.", (STRPTR) net->ssid);
     return RTW_OK;
 }
 
-/* Before a join through S2_SETOPTIONS without a passphrase: the stored
-   PMK of that network, if there is one, stands in for it */
+/* Before a join through S2_SETOPTIONS with no passphrase set (none given
+   now or earlier, or an empty one to clear it): the stored PMK of that
+   network, if there is one, stands in for it */
 void rtw_cfg_use_saved_key(struct RtwUnit *u, const char *ssid)
 {
     const struct RtwCfg *c = &u->ru_Cfg;
     ULONG n = strlen(ssid);
 
-    if(!(c->rc_Flags & RTWCF_PMK) || c->rc_SsidLen != n || memcmp(c->rc_Ssid, ssid, n))
+    if(u->ru_Passphrase[0] || !(c->rc_Flags & RTWCF_PMK) || c->rc_SsidLen != n || memcmp(c->rc_Ssid, ssid, n))
         return;
     CopyMem((APTR) c->rc_Pmk, u->ru_Pmk, 32);
     strcpy((char *) u->ru_PmkSsid, ssid);
@@ -308,8 +335,9 @@ LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
     if(flags & RTWSS_AUTOCONNECT)
         c.rc_Flags |= RTWCF_AUTOCONNECT;
 
-    /* the network in use, if the built-in supplicant joined it */
-    if(u->ru_Associated && !u->ru_ExtSupp &&
+    /* the network in use, if the built-in supplicant joined it (not in
+       external mode: then whatever the external manager joined stays out) */
+    if(!(flags & RTWSS_EXTERNAL) && u->ru_Associated && !u->ru_ExtSupp &&
        (!u->ru_Wpa || (u->ru_PmkValid && !strcmp((char *) u->ru_PmkSsid, net->ssid))))
     {
         c.rc_Flags &= ~(RTWCF_BSSID | RTWCF_PMK);
@@ -325,15 +353,18 @@ LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
         }
     }
     if(!rtw_cfg_save(u, &c))
+    {
+        memset(&c, 0, sizeof(c));
         return RTW_EINVAL;
+    }
+    memset(&c, 0, sizeof(c));                       /* ru_Cfg has it now */
     if(flags & RTWSS_EXTERNAL)
         u->ru_AutoActive = FALSE;
     else if(!u->ru_AutoActive)
-        aim_at_cfg(u, &c);                          /* built-in mode switched on */
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Settings saved (external manager %s, auto-connect %s%s%s).",
+        aim_at_cfg(u, &u->ru_Cfg);                  /* built-in mode switched on */
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Settings saved (external manager %s, auto-connect %s%s).",
                    (flags & RTWSS_EXTERNAL) ? (STRPTR) "on" : (STRPTR) "off",
                    (flags & RTWSS_AUTOCONNECT) ? (STRPTR) "on" : (STRPTR) "off",
-                   c.rc_SsidLen ? (STRPTR) ", network " : (STRPTR) "",
-                   c.rc_SsidLen ? (STRPTR) net->ssid : (STRPTR) "");
+                   u->ru_Cfg.rc_SsidLen ? (STRPTR) ", network stored" : (STRPTR) "");
     return RTW_OK;
 }

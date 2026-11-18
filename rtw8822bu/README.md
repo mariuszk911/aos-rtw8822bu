@@ -40,6 +40,26 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
        itself and sets the keys with S2_SETKEY, like with wifipi.device
    [ ] Roadshow / lwip-amiga end-to-end (lwip-amiga allows one interface at a time)
 
+## WiFi settings
+
+Trident's Settings button (on the device binding, or on the class for the first
+adapter present) opens a small WiFi manager: status and signal, a network list
+(Scan), and Connect / Disconnect / Save.
+
+- **Use External WirelessManager** (default on): the driver never connects by
+  itself; WirelessManager or another SANA-II tool is in charge. This also
+  disables the rest of the window.
+- Off: the built-in manager connects to the saved network at start-up
+  (**Auto-connect on startup**) and reconnects after a lost link.
+- **Connect** joins for this session. **Save** stores both checkboxes and the
+  network you are connected to through the built-in manager.
+- Settings are kept per adapter in Poseidon's prefs (chunk `RTWC`). For WPA2,
+  the PMK is stored instead of the passphrase. The PMK is still enough to join
+  that network, and Poseidon's prefs file is not encrypted.
+- Save writes all of Poseidon's prefs to disk, so unsaved Trident changes are
+  saved with them.
+- From the shell: `RtwJoin <ssid> PASS <passphrase> SAVE` and `RtwJoin EXTMGR ON|OFF`.
+
 ## Tools
 
 - `RtwReload` (Amiga): swap only this class in Poseidon and rescan. `REMOVE` just unloads.
@@ -51,7 +71,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
 - `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
   `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S` — e.g. `RtwJoin MyNet LISTEN SECS 20`;
   `RtwJoin DHCP` sends a DHCPDISCOVER and prints the offer (end-to-end test without Roadshow),
-  `ARP <ip> FROM <ip>` checks unicast replies, `PASS <passphrase>` joins WPA2-PSK networks.
+  `ARP <ip> FROM <ip>` checks unicast replies, `PASS <passphrase>` joins WPA2-PSK networks,
+  `SAVE` stores the joined network as the start-up one, `EXTMGR ON|OFF` sets the external-manager flag.
 - `tools/test_crypto.c` (host): `cc -DRTW_HOST_TEST -Isrc -o test_crypto tools/test_crypto.c src/crypto.c`
   Run it in the foreground: started with `run` through the bridge it never produced output.
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.

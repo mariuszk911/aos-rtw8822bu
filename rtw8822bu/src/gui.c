@@ -26,7 +26,8 @@ struct IntuitionBase *IntuitionBase;
 /* one row of the network list (one per SSID, strongest BSS) */
 struct GuiNet
 {
-    char  ssid[33];
+    char  ssid[33];                 /* as broadcast: used to join */
+    char  disp[33];                 /* control codes replaced: shown */
     char  sig[8];
     char  ch[8];
     char  sec[28];
@@ -59,7 +60,10 @@ struct RtwGui
 
     struct MsgPort    *tport;
     struct timerequest *treq;
-    BOOL               timer_open;
+    BOOL               timer_open, timer_pending;
+    char               devid[128];      /* adapter this window was opened for */
+    BOOL               stale;           /* the unit now belongs to another adapter */
+    UBYTE              dis[8];          /* last MUIA_Disabled per object (2 = unset) */
 
     /* state from the unit */
     BOOL               present;         /* the unit answers */
@@ -81,7 +85,7 @@ struct RtwGui
     Object *connect_btn, *disconnect_btn, *save_btn, *quit_btn;
     struct Hook        disp_hook;
 
-    char dev_buf[48], status_buf[96], net_buf[80], gauge_buf[40], count_buf[64];
+    char dev_buf[48], status_buf[96], net_buf[80], gauge_buf[40], count_buf[64], tmp_ssid[33];
 };
 
 #define ps g->ps
@@ -93,6 +97,20 @@ static LONG signal_pct(LONG dbm)
 {
     LONG p = 2 * (dbm + 100);
     return p < 0 ? 0 : p > 100 ? 100 : p;
+}
+
+/* SSIDs are raw bytes from the air: no MUI text engine escapes (\33...)
+   or other control codes may reach a Text, List or requester */
+static void safe_str(char *dst, const char *src, ULONG size)
+{
+    ULONG i;
+
+    for(i = 0; i + 1 < size && src[i]; i++)
+    {
+        UBYTE c = src[i];
+        dst[i] = (c < 0x20 || (c >= 0x7f && c < 0xa0)) ? '?' : c;
+    }
+    dst[i] = 0;
 }
 
 static const UBYTE *find_ie(const UBYTE *ies, ULONG len, UBYTE id, const UBYTE *oui4)
@@ -159,7 +177,7 @@ static void net_security(struct RtwGui *g, struct GuiNet *n, const UBYTE *ies, U
     if(n->supported)
         strcpy(n->sec, s);
     else
-        psdSafeRawDoFmt(n->sec, sizeof(n->sec), "\0338%s (n/a)", (STRPTR) s); /* dimmed pen */
+        psdSafeRawDoFmt(n->sec, sizeof(n->sec), "\33i%s (n/a)", (STRPTR) s);
 }
 
 static struct GuiNet *find_gui_net(struct RtwGui *g, const char *ssid)
@@ -190,7 +208,7 @@ static LONG disp_func(register struct Hook *h __asm("a0"),
         array[2] = "\33bCh";
         array[3] = "\33bSecurity";
     } else {
-        array[0] = n->ssid;
+        array[0] = n->disp;
         array[1] = n->sig;
         array[2] = n->ch;
         array[3] = n->sec;
@@ -223,19 +241,38 @@ static BOOL get_bool(Object *o)
 /* ------------------------------------------------------------------ */
 /* window state                                                        */
 
+/* MUIA_Disabled only on change: re-setting a group's state every second
+   would re-enable its children for a moment */
+static void set_disabled(struct RtwGui *g, UBYTE slot, Object *o, BOOL dis)
+{
+    if(g->dis[slot] != (UBYTE) dis)
+    {
+        g->dis[slot] = dis;
+        set(o, MUIA_Disabled, dis);
+    }
+}
+
 static void update_ui(struct RtwGui *g)
 {
     BOOL ext = get_bool(g->ext_check);
     BOOL busy = g->cmd != CMD_NONE;
 
-    if(!g->present)
-        strcpy(g->status_buf, "\0338Adapter not present");
+    if(g->stale)
+        strcpy(g->status_buf, "\33iAnother adapter took this unit, reopen Settings");
+    else if(!g->present)
+        strcpy(g->status_buf, "\33iAdapter not present");
     else if(g->cmd == CMD_SCAN)
         strcpy(g->status_buf, "Scanning...");
     else if(g->cmd == CMD_CONNECT)
-        psdSafeRawDoFmt(g->status_buf, sizeof(g->status_buf), "Connecting to '%s'...", (STRPTR) g->cmd_ssid);
+    {
+        safe_str(g->tmp_ssid, g->cmd_ssid, sizeof(g->tmp_ssid));
+        psdSafeRawDoFmt(g->status_buf, sizeof(g->status_buf), "Connecting to '%s'...", (STRPTR) g->tmp_ssid);
+    }
     else if(g->associated)
-        psdSafeRawDoFmt(g->status_buf, sizeof(g->status_buf), "\0332Connected:\0331 %s", (STRPTR) g->cur_ssid);
+    {
+        safe_str(g->tmp_ssid, g->cur_ssid, sizeof(g->tmp_ssid));
+        psdSafeRawDoFmt(g->status_buf, sizeof(g->status_buf), "Connected: %s", (STRPTR) g->tmp_ssid);
+    }
     else
         strcpy(g->status_buf, "Not connected");
     set(g->status_text, MUIA_Text_Contents, (IPTR) g->status_buf);
@@ -259,13 +296,15 @@ static void update_ui(struct RtwGui *g)
     set(g->gauge, MUIA_Gauge_InfoText, (IPTR) g->gauge_buf);
 
     /* "Use External WirelessManager" locks the built-in manager's part */
-    set(g->net_group, MUIA_Disabled, ext);
-    set(g->conn_group, MUIA_Disabled, ext);
+    if(g->dis[0] != (UBYTE) ext)
+        g->dis[2] = 2;                  /* the group change touched the button too */
+    set_disabled(g, 0, g->net_group, ext);
+    set_disabled(g, 1, g->conn_group, ext);
     if(!ext)
-        set(g->scan_btn, MUIA_Disabled, busy || !g->present);
-    set(g->connect_btn, MUIA_Disabled, ext || busy || !g->present);
-    set(g->disconnect_btn, MUIA_Disabled, ext || busy || !g->associated);
-    set(g->save_btn, MUIA_Disabled, busy || !g->present);
+        set_disabled(g, 2, g->scan_btn, busy || !g->present);
+    set_disabled(g, 3, g->connect_btn, ext || busy || !g->present);
+    set_disabled(g, 4, g->disconnect_btn, ext || busy || !g->associated);
+    set_disabled(g, 5, g->save_btn, busy || !g->present);
 }
 
 static void update_selection(struct RtwGui *g)
@@ -273,7 +312,7 @@ static void update_selection(struct RtwGui *g)
     STRPTR ssid = get_str(g->ssid_str);
     struct GuiNet *n = find_gui_net(g, ssid);
 
-    set(g->enc_text, MUIA_Text_Contents, (IPTR) (n ? n->sec : ssid[0] ? "\0338unknown (not in the list)" : "-"));
+    set(g->enc_text, MUIA_Text_Contents, (IPTR) (n ? n->sec : ssid[0] ? "\33iunknown (not in the list)" : "-"));
     set(g->saved_text, MUIA_ShowMe, saved_key_for(g, ssid));
 }
 
@@ -308,6 +347,7 @@ static void fill_list(struct RtwGui *g, struct TagItem **lists, ULONG count)
             n = &g->nets[g->num_nets++];
             strncpy(n->ssid, ssid, 32);
             n->ssid[32] = 0;
+            safe_str(n->disp, n->ssid, sizeof(n->disp));
         }
         n->dbm = dbm;
         n->channel = ch;
@@ -353,7 +393,7 @@ static void send_cmd(struct RtwGui *g, UBYTE cmd)
 {
     struct IOSana2Req *io = g->io_cmd;
 
-    if(!g->dev_open || g->cmd != CMD_NONE)
+    if(!g->dev_open || g->stale || g->cmd != CMD_NONE)
         return;
     io->ios2_Req.io_Error = 0;
     io->ios2_WireError = 0;
@@ -405,8 +445,11 @@ static void info_done(struct RtwGui *g)
     struct IOSana2Req *io = g->io_info;
 
     g->info_busy = FALSE;
-    g->present = io->ios2_Req.io_Error != S2ERR_OUTOFSERVICE;
-    g->associated = !io->ios2_Req.io_Error && io->ios2_StatData;
+    /* units outlive bindings: another adapter may have taken this one */
+    if(g->u->ru_DevIDString[0] && strcmp(g->u->ru_DevIDString, g->devid))
+        g->stale = TRUE;
+    g->present = !g->stale && io->ios2_Req.io_Error != S2ERR_OUTOFSERVICE;
+    g->associated = g->present && !io->ios2_Req.io_Error && io->ios2_StatData;
     if(g->associated)
     {
         struct TagItem *t = io->ios2_StatData;
@@ -479,8 +522,15 @@ static void cmd_done(struct RtwGui *g)
 
         case CMD_CONNECT:
             if(io->ios2_Req.io_Error)
+            {
+                safe_str(g->tmp_ssid, g->cmd_ssid, sizeof(g->tmp_ssid));
                 MUI_Request(g->app, g->win, 0, "rtw8822bu", "_OK", "Could not connect to '%s'.\n\n%s",
-                            (IPTR) g->cmd_ssid, (IPTR) join_error(io));
+                            (IPTR) g->tmp_ssid, (IPTR) join_error(io));
+            } else {
+                /* joined: the passphrase is not needed on screen any more */
+                set(g->pass_secret, MUIA_String_Contents, (IPTR) "");
+                set(g->pass_plain, MUIA_String_Contents, (IPTR) "");
+            }
             break;
 
         case CMD_SAVE:
@@ -500,10 +550,11 @@ static void cmd_done(struct RtwGui *g)
 
 static void do_scan(struct RtwGui *g)
 {
+    safe_str(g->tmp_ssid, g->cur_ssid, sizeof(g->tmp_ssid));
     if(g->associated &&
        !MUI_Request(g->app, g->win, 0, "rtw8822bu", "_Scan|_Cancel",
                     "Scanning visits every channel and interrupts\nthe connection to '%s' for about 10 seconds.",
-                    (IPTR) g->cur_ssid))
+                    (IPTR) g->tmp_ssid))
         return;
     send_cmd(g, CMD_SCAN);
 }
@@ -521,6 +572,7 @@ static void do_connect(struct RtwGui *g)
         pass = get_str(g->pass_plain);
     plen = strlen(pass);
     n = find_gui_net(g, ssid);
+    safe_str(g->tmp_ssid, ssid, sizeof(g->tmp_ssid));
 
     if(!ssid[0])
     {
@@ -530,7 +582,7 @@ static void do_connect(struct RtwGui *g)
     if(n && !n->supported)
     {
         MUI_Request(g->app, g->win, 0, "rtw8822bu", "_OK", "'%s' uses security this driver cannot do.\n"
-                    "Open and WPA2-PSK (CCMP) networks work.", (IPTR) ssid);
+                    "Open and WPA2-PSK (CCMP) networks work.", (IPTR) g->tmp_ssid);
         return;
     }
     if(plen && (plen < 8 || plen > 63))
@@ -540,7 +592,7 @@ static void do_connect(struct RtwGui *g)
     }
     if(n && strcmp(n->sec, "Open") && !plen && !saved_key_for(g, ssid))
     {
-        MUI_Request(g->app, g->win, 0, "rtw8822bu", "_OK", "'%s' needs a passphrase.", (IPTR) ssid);
+        MUI_Request(g->app, g->win, 0, "rtw8822bu", "_OK", "'%s' needs a passphrase.", (IPTR) g->tmp_ssid);
         set(g->win, MUIA_Window_ActiveObject, (IPTR) (page ? g->pass_plain : g->pass_secret));
         return;
     }
@@ -549,9 +601,11 @@ static void do_connect(struct RtwGui *g)
     g->cmd_ssid[32] = 0;
     strcpy(g->cmd_pass, pass);
     g->cmd_tags[i].ti_Tag = S2INFO_SSID;       g->cmd_tags[i++].ti_Data = (IPTR) g->cmd_ssid;
+    /* always given: an empty one clears an older passphrase, so the
+       stored key of this network (if any) is used */
+    g->cmd_tags[i].ti_Tag = S2INFO_Passphrase; g->cmd_tags[i++].ti_Data = (IPTR) g->cmd_pass;
     if(plen)
     {
-        g->cmd_tags[i].ti_Tag = S2INFO_Passphrase; g->cmd_tags[i++].ti_Data = (IPTR) g->cmd_pass;
         g->cmd_tags[i].ti_Tag = S2INFO_Encryption; g->cmd_tags[i++].ti_Data = S2ENC_CCMP;
     }
     g->cmd_tags[i].ti_Tag = TAG_END;
@@ -604,9 +658,9 @@ static BOOL build_window(struct RtwGui *g)
     static const char *list_format = "BAR W=60,BAR P=\33r W=10,BAR P=\33r W=8,W=22";
     BOOL ext = (g->cfg.rc_Flags & RTWCF_EXTERNAL) != 0;
     BOOL autoc = (g->cfg.rc_Flags & RTWCF_AUTOCONNECT) != 0;
-    static char ssid0[33];
+    char *ssid0 = g->tmp_ssid;               /* MUI copies it */
 
-    memset(ssid0, 0, sizeof(ssid0));
+    memset(ssid0, 0, sizeof(g->tmp_ssid));
     CopyMem(g->cfg.rc_Ssid, ssid0, g->cfg.rc_SsidLen);
     psdSafeRawDoFmt(g->dev_buf, sizeof(g->dev_buf), "%s (unit %ld)", (STRPTR) RTW_DEVNAME, g->u->ru_UnitNo);
 
@@ -683,7 +737,7 @@ static BOOL build_window(struct RtwGui *g)
                                 End),
                             End),
                         Child, (IPTR) (g->saved_text = TextObject,
-                            MUIA_Text_Contents, (IPTR) "\0338(saved)",
+                            MUIA_Text_Contents, (IPTR) "\33i(saved)",
                             MUIA_Text_SetMax, TRUE,
                             MUIA_ShortHelp, (IPTR) "The stored key is used when the passphrase is empty.",
                             MUIA_ShowMe, FALSE,
@@ -768,6 +822,7 @@ static void timer_arm(struct RtwGui *g)
     g->treq->tr_time.tv_secs = 1;
     g->treq->tr_time.tv_micro = 0;
     SendIO((struct IORequest *) g->treq);
+    g->timer_pending = TRUE;
 }
 
 static void gui_run(struct RtwGui *g)
@@ -836,6 +891,7 @@ static void gui_run(struct RtwGui *g)
         }
         if(g->timer_open && GetMsg(g->tport))
         {
+            g->timer_pending = FALSE;
             send_info(g);
             timer_arm(g);
         }
@@ -863,9 +919,14 @@ static void gui_cleanup(struct RtwGui *g)
         MUI_DisposeObject(g->app);
     if(g->timer_open)
     {
-        if(!CheckIO((struct IORequest *) g->treq))
-            AbortIO((struct IORequest *) g->treq);
-        WaitIO((struct IORequest *) g->treq);
+        /* only a request that was sent may be aborted and waited for
+           (the window may have failed to open before the first one) */
+        if(g->timer_pending)
+        {
+            if(!CheckIO((struct IORequest *) g->treq))
+                AbortIO((struct IORequest *) g->treq);
+            WaitIO((struct IORequest *) g->treq);
+        }
         CloseDevice((struct IORequest *) g->treq);
     }
     if(g->treq)
@@ -912,6 +973,8 @@ AROS_UFH0(void, rtwGuiTask)
     if((g = AllocVec(sizeof(*g), MEMF_PUBLIC|MEMF_CLEAR)))
     {
         g->u = u;
+        strncpy(g->devid, u->ru_DevIDString, sizeof(g->devid) - 1);
+        memset(g->dis, 2, sizeof(g->dis));
         if((MUIMasterBase = OpenLibrary(MUIMASTER_NAME, MUIMASTER_VMIN)))
         {
             if((IntuitionBase = (struct IntuitionBase *) OpenLibrary("intuition.library", 39)))
@@ -948,6 +1011,7 @@ AROS_UFH0(void, rtwGuiTask)
             }
             CloseLibrary(MUIMasterBase);
         }
+        memset(g, 0, sizeof(*g));       /* the stored PMK (g->cfg) */
         FreeVec(g);
     }
 

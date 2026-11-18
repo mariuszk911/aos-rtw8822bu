@@ -389,7 +389,9 @@ static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
     if((ti = rtw_find_tag(S2INFO_SSID, io->ios2_StatData)))
         ssid = (const char *) ti->ti_Data;
 
-    if((!rtw_find_tag(RTWINFO_NoScan, io->ios2_StatData) || !u->ru_Nets) && rtw_scan(u, ssid))
+    /* RTWINFO_NoScan: the last results as they are (none before a scan) */
+    ti = rtw_find_tag(RTWINFO_NoScan, io->ios2_StatData);
+    if(!(ti && ti->ti_Data) && rtw_scan(u, ssid))
     {
         set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
         return TRUE;
@@ -501,12 +503,9 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
         }
     }
 
-    {
-        struct TagItem *pt = rtw_find_tag(S2INFO_Passphrase, tags);
-
-        if(!u->ru_ExtSupp && !(pt && pt->ti_Data && *(const char *) pt->ti_Data))
-            rtw_cfg_use_saved_key(u, (const char *) ti->ti_Data);
-    }
+    /* no passphrase set: the stored PMK of this network, if any */
+    if(!u->ru_ExtSupp)
+        rtw_cfg_use_saved_key(u, (const char *) ti->ti_Data);
     u->ru_Stats.Reconfigurations++;
     err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid);
     rtw_cfg_joined(u, err, (const char *) ti->ti_Data, bssid);
