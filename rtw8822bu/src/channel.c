@@ -234,4 +234,5 @@ void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw)
     rtw8822b_set_channel_cca(u, channel, bw);
     rtw8822b_set_channel_rfe_ifem(u, channel);
     u->ru_Channel = channel;
+    rtw_set_tx_power(u, channel);
 }

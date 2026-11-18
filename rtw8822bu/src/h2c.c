@@ -63,6 +63,16 @@ static void rtw_fw_send_h2c_packet(struct RtwUnit *u, UBYTE *pkt)
     u->ru_H2CSeq++;
 }
 
+/* rtw_fw_do_iqk(): H2C_PKT_IQK, clear = 0, segment_iqk = 0 */
+void rtw_fw_do_iqk(struct RtwUnit *u)
+{
+    UBYTE pkt[H2C_PKT_SIZE];
+
+    memset(pkt, 0, sizeof(pkt));
+    h2c_pkt_set_header(pkt, 0x0e, H2C_PKT_HDR_SIZE + 1);
+    rtw_fw_send_h2c_packet(u, pkt);
+}
+
 void rtw_fw_send_general_info(struct RtwUnit *u)
 {
     UBYTE pkt[H2C_PKT_SIZE];

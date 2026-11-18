@@ -91,14 +91,6 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
     ULONG hdrlen, plen, idx, tail = 0;
     UWORD seqctrl;
 
-    /* first data frames seen, whatever happens to them (bring-up aid) */
-    if(++u->ru_RxDataSeen <= 8)
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                       "RX data fc=%02lx%02lx len=%ld a1=%02lx:..:%02lx a2=%02lx:..:%02lx a3=%02lx:..:%02lx prot=%ld",
-                       (ULONG) fc0, (ULONG) fc1, len,
-                       (ULONG) hdr[4], (ULONG) hdr[9], (ULONG) hdr[10], (ULONG) hdr[15],
-                       (ULONG) hdr[16], (ULONG) hdr[21], (ULONG) ((fc1 & FC1_PROTECTED) != 0));
-
     if(subtype & 0x4)                         /* null / CF frames carry no data */
         return;
     if((fc1 & (FC1_TODS | FC1_FROMDS)) != FC1_FROMDS)

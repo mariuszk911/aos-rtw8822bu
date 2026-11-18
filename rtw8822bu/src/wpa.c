@@ -414,8 +414,6 @@ LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key
 {
     static const UBYTE zero[6] = { 0, 0, 0, 0, 0, 0 };
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "S2_SETKEY index %ld type %ld len %ld",
-                   index, type, len);
     if(index > 3)
         return RTW_EINVAL;
     if(!rsc)

@@ -322,7 +322,6 @@ static void connected(struct RtwUnit *u)
                    rtw_read32(u, PORT0_NETTYPE), rtw_read32(u, REG_RCR),
                    (ULONG) rtw_read16(u, PORT0_AID));
     rtw_rx_reset_seq(u);
-    u->ru_RxDataSeen = 0;
     u->ru_BcnSeen = 0;
     u->ru_BcnMiss = 0;
     u->ru_JoinState = STA_IDLE;
@@ -392,14 +391,6 @@ void rtw_sta_watchdog(struct RtwUnit *u)
     }
     if(!u->ru_Associated || u->ru_Scanning)
         return;
-    if(u->ru_DiagTicks)
-    {
-        u->ru_DiagTicks--;
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                       "diag: rx frames %ld crc %ld undecrypted %ld replays %ld delivered %ld, sent %ld, bcn %ld",
-                       u->ru_RxFrames, u->ru_RxCrc, u->ru_RxUndecrypted, u->ru_RxReplays,
-                       u->ru_Stats.PacketsReceived, u->ru_Stats.PacketsSent, (ULONG) u->ru_BcnSeen);
-    }
     if(u->ru_BcnSeen)
         u->ru_BcnMiss = 0;
     else if(++u->ru_BcnMiss >= BEACON_LOSS_TICKS)
@@ -452,6 +443,9 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
     CopyMem(net, &u->ru_CurNet, sizeof(*net));
     CopyMem(net->bssid, u->ru_Bssid, 6);
     rtw_set_channel(u, net->channel, RTW_CHANNEL_WIDTH_20);
+    /* calibrate on the operating channel before talking to the AP
+       (rtw88: need_rfk -> mgd_prepare_tx -> phy_calibration) */
+    rtw_do_iqk(u);
     write_addr(u, PORT0_BSSID, u->ru_Bssid);
     rtw_rx_poll(u);                                    /* drop the old channel's frames */
 

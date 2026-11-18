@@ -175,8 +175,6 @@ struct RtwUnit
     UWORD              ru_RxEmptyRun;   /* ... in a row */
     ULONG              ru_WdXfers, ru_WdEmpty;
     UWORD              ru_WdTicks, ru_WdLogged;
-    ULONG              ru_RxDataSeen;   /* data frames handed to rtw_rx_data */
-    ULONG              ru_CmdTrace;     /* SANA-II commands logged */
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
     /* station state (station.c) */
@@ -191,6 +189,7 @@ struct RtwUnit
     UWORD              ru_BcnMiss;      /* watchdog ticks in a row without one */
     UBYTE              ru_TxSn;         /* last TX report sequence number */
     UWORD              ru_TxSeq;        /* software sequence number for data frames */
+    BOOL               ru_PowerLogged;
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
@@ -219,7 +218,6 @@ struct RtwUnit
     UBYTE              ru_RxPn[2][6];   /* last PN seen: [0] pairwise, [1] group */
     ULONG              ru_RandCtr;
     ULONG              ru_RxReplays, ru_RxUndecrypted;
-    UWORD              ru_DiagTicks;    /* watchdog ticks left with counter logging */
 
     /* scan state (scan.c) */
     BOOL               ru_Scanning;
@@ -289,6 +287,11 @@ void rtw_fw_send_general_info(struct RtwUnit *u);
 void rtw_fw_send_phydm_info(struct RtwUnit *u);
 void rtw_coex_wifi_only_init(struct RtwUnit *u);
 void rtw_core_start_cfg(struct RtwUnit *u);
+
+/* power.c */
+void rtw_set_tx_power(struct RtwUnit *u, UBYTE ch);
+void rtw_do_iqk(struct RtwUnit *u);
+void rtw_fw_do_iqk(struct RtwUnit *u);
 
 /* channel.c */
 void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);

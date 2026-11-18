@@ -22,7 +22,7 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
    [x] Always-pending async bulk IN, timed dwell (500/250 ms), RSSI from PHY status
    [ ] Weak APs (< -80 dBm) sometimes missed: needs DIG (dynamic IGI) and active probe requests
    [x] S2_GETNETWORKS (prism2-compatible tag lists incl. IEs), tested with RtwScan
-   [ ] TX power per channel
+   [x] TX power per channel (eFuse calibration; by-rate/limit tables not yet)
 5. [x] SANA-II device skeleton: open/close/BeginIO/AbortIO, DEVICEQUERY, GETSTATIONADDRESS,
        CONFIGINTERFACE, ONLINE/OFFLINE, NSCMD_DEVICEQUERY; units survive unplug
    [ ] Scan without blocking the unit; S2_ONEVENT

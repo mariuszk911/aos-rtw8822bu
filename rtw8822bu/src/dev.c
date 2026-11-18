@@ -749,14 +749,6 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             break;
     }
 
-    /* bring-up trace of control commands (not reads/writes) */
-    if(io->ios2_Req.io_Command != CMD_READ && io->ios2_Req.io_Command != CMD_WRITE &&
-       io->ios2_Req.io_Command != S2_READORPHAN && io->ios2_Req.io_Command != S2_BROADCAST &&
-       io->ios2_Req.io_Command != S2_MULTICAST && ++u->ru_CmdTrace <= 100)
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "cmd 0x%04lx -> err %ld wire %ld%s",
-                       (ULONG) io->ios2_Req.io_Command, (LONG) io->ios2_Req.io_Error,
-                       io->ios2_WireError, reply ? (STRPTR) "" : (STRPTR) " (parked)");
-
     if(reply)
         ReplyMsg(&io->ios2_Req.io_Message);
 }
