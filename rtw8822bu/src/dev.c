@@ -265,6 +265,7 @@ static const UWORD supported_commands[] =
     S2_ONLINE, S2_OFFLINE, NSCMD_DEVICEQUERY,
     S2_ADDMULTICASTADDRESSES, S2_DELMULTICASTADDRESSES,
     S2_GETNETWORKS, S2_GETSIGNALQUALITY, S2_SETOPTIONS, S2_GETNETWORKINFO,
+    S2_SETKEY, S2_GETCRYPTTYPES,
     0
 };
 
@@ -307,7 +308,9 @@ static BOOL cmd_ns_device_query(struct RtwUnit *u, struct IOSana2Req *io)
     struct IOStdReq *std = (struct IOStdReq *) io;
     struct NSDeviceQueryResult *r = std->io_Data;
 
-    if(!r || std->io_Length < sizeof(*r))
+    /* WirelessManager sets only io_Data, not io_Length (which overlays
+       ios2_PacketType in an IOSana2Req): don't insist on it */
+    if(!r)
     {
         set_err(io, IOERR_BADLENGTH, 0);
         return TRUE;
@@ -323,8 +326,9 @@ static BOOL cmd_ns_device_query(struct RtwUnit *u, struct IOSana2Req *io)
 
 /* One network as a tag list allocated from the caller's pool
    (prism2-compatible tags incl. the raw IEs). NULL when out of memory. */
-#define NET_TAGS 11
-static struct TagItem *net_tags(APTR pool, const struct RtwNet *n, UWORD aid)
+#define NET_TAGS 12
+static struct TagItem *net_tags(APTR pool, const struct RtwNet *n, UWORD aid,
+                                const UBYTE *wpa_ie)
 {
     struct TagItem *list, *t;
     UBYTE *bssid, *ies;
@@ -353,6 +357,15 @@ static struct TagItem *net_tags(APTR pool, const struct RtwNet *n, UWORD aid)
     if(aid)
     {
         t->ti_Tag = S2INFO_AssocID;    t->ti_Data = aid;                  t++;
+    }
+    if(wpa_ie)
+    {
+        /* RSN IE of our association request (WirelessManager reads it) */
+        UBYTE *ie = AllocPooled(pool, wpa_ie[1] + 2);
+        if(!ie)
+            return NULL;
+        CopyMem((APTR) wpa_ie, ie, wpa_ie[1] + 2);
+        t->ti_Tag = S2INFO_WPAInfo;    t->ti_Data = (IPTR) ie;            t++;
     }
     t->ti_Tag = TAG_END;
     return list;
@@ -388,7 +401,7 @@ static BOOL cmd_get_networks(struct RtwUnit *u, struct IOSana2Req *io)
     }
     for(i = 0; i < u->ru_NumNets; i++)
     {
-        if(!(lists[i] = net_tags(pool, &u->ru_Nets[i], 0)))
+        if(!(lists[i] = net_tags(pool, &u->ru_Nets[i], 0, NULL)))
         {
             set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
             return TRUE;
@@ -452,6 +465,22 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
         if(bt && bt->ti_Data)
             bssid = (const UBYTE *) bt->ti_Data;
     }
+    {
+        /* An RSN IE without a passphrase: an external supplicant
+           (WirelessManager) runs the handshake and sets the keys */
+        struct TagItem *wt = rtw_find_tag(S2INFO_WPAInfo, tags);
+        struct TagItem *pt = rtw_find_tag(S2INFO_Passphrase, tags);
+        const UBYTE *ie = wt ? (const UBYTE *) wt->ti_Data : NULL;
+
+        u->ru_ExtSupp = FALSE;
+        u->ru_ExtIeLen = 0;
+        if(ie && ie[1] + 2 <= sizeof(u->ru_ExtIe) && !(pt && pt->ti_Data))
+        {
+            CopyMem((APTR) ie, u->ru_ExtIe, ie[1] + 2);
+            u->ru_ExtIeLen = ie[1] + 2;
+            u->ru_ExtSupp = TRUE;
+        }
+    }
 
     u->ru_Stats.Reconfigurations++;
     switch((err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid)))
@@ -480,9 +509,9 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
 
 /* S2_ONEVENT: ios2_WireError = wanted events. Replied at once only for the
    current online/offline state (like prism2), else parked. */
-static BOOL cmd_on_event(struct RtwUnit *u, struct IOSana2Req *io)
+static BOOL cmd_on_event(struct RtwUnit *u, struct IOSana2Req *io, ULONG wanted)
 {
-    ULONG wanted = io->ios2_WireError, now;
+    ULONG now;
 
     if(wanted & ~KNOWN_EVENTS)
     {
@@ -527,6 +556,9 @@ static void cmd_write(struct RtwUnit *u, struct IOSana2Req *io);
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
 {
     BOOL reply = TRUE;
+    /* ios2_WireError is an input for S2_ONEVENT (event mask) and
+       S2_SETKEY (key index): keep it before clearing the result fields */
+    ULONG wire_in = io->ios2_WireError;
 
     io->ios2_Req.io_Error = 0;
     io->ios2_WireError = 0;
@@ -640,19 +672,55 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             break;
 
         case S2_ONEVENT:
-            reply = cmd_on_event(u, io);
+            reply = cmd_on_event(u, io, wire_in);
             break;
 
         case S2_SETOPTIONS:
             cmd_set_options(u, io);
             break;
 
+        case S2_SETKEY:
+            /* WirelessManager: ios2_WireError = key index (0 = pairwise),
+               ios2_PacketType = S2ENC_*, ios2_Data/DataLength = key,
+               ios2_StatData = receive sequence counter */
+            switch(rtw_wpa_setkey(u, wire_in, io->ios2_PacketType,
+                                  io->ios2_Data, io->ios2_DataLength, io->ios2_StatData))
+            {
+                case RTW_OK:
+                    io->ios2_WireError = 0;
+                    break;
+                case RTW_ENOTSUP:
+                    set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_INVALID_OPTION);
+                    break;
+                default:
+                    set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_INVALID_OPTION);
+                    break;
+            }
+            break;
+
+        case S2_GETCRYPTTYPES:
+        {
+            /* ios2_Data = pool; reply: byte array of S2ENC_* in ios2_StatData */
+            UBYTE *list = io->ios2_Data ? AllocPooled(io->ios2_Data, 2) : NULL;
+
+            if(!list)
+            {
+                set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
+                break;
+            }
+            list[0] = S2ENC_NONE;
+            list[1] = S2ENC_CCMP;
+            io->ios2_StatData = list;
+            io->ios2_DataLength = 2;
+            break;
+        }
+
         case S2_GETNETWORKINFO:
             if(!io->ios2_Data)
                 set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
             else if(!u->ru_Associated)
                 set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
-            else if(!(io->ios2_StatData = net_tags(io->ios2_Data, &u->ru_CurNet, u->ru_Aid)))
+            else if(!(io->ios2_StatData = net_tags(io->ios2_Data, &u->ru_CurNet, u->ru_Aid, u->ru_RsnIeLen ? u->ru_RsnIe : NULL)))
                 set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
             break;
 
@@ -684,7 +752,7 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
     /* bring-up trace of control commands (not reads/writes) */
     if(io->ios2_Req.io_Command != CMD_READ && io->ios2_Req.io_Command != CMD_WRITE &&
        io->ios2_Req.io_Command != S2_READORPHAN && io->ios2_Req.io_Command != S2_BROADCAST &&
-       io->ios2_Req.io_Command != S2_MULTICAST && ++u->ru_CmdTrace <= 40)
+       io->ios2_Req.io_Command != S2_MULTICAST && ++u->ru_CmdTrace <= 100)
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "cmd 0x%04lx -> err %ld wire %ld%s",
                        (ULONG) io->ios2_Req.io_Command, (LONG) io->ios2_Req.io_Error,
                        io->ios2_WireError, reply ? (STRPTR) "" : (STRPTR) " (parked)");
@@ -848,7 +916,7 @@ static void cmd_write(struct RtwUnit *u, struct IOSana2Req *io)
         set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
         return;
     }
-    if(!u->ru_Associated || !u->ru_PortOpen)
+    if(!u->ru_Associated)
     {
         set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_DISCONNECTED);
         return;
@@ -899,6 +967,12 @@ static void cmd_write(struct RtwUnit *u, struct IOSana2Req *io)
         plen = len;
     }
 
+    /* until the keys are installed only EAPOL may go out (802.1X port) */
+    if(!u->ru_PortOpen && type != 0x888e)
+    {
+        set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_DISCONNECTED);
+        return;
+    }
     if(rtw_tx_data(u, da, type, plen))
     {
         set_err(io, S2ERR_TX_FAILURE, S2WERR_GENERIC_ERROR);

@@ -10,6 +10,8 @@
 #include "reg.h"
 #include "crypto.h"
 
+#include <devices/sana2wireless.h>
+
 #define ps u->ru_PsdBase
 
 #define ETH_P_EAPOL 0x888e
@@ -131,6 +133,16 @@ LONG rtw_wpa_prepare(struct RtwUnit *u, const struct RtwNet *net)
     u->ru_RsnIeLen = 0;
     if(!(net->capab & 0x0010))              /* privacy bit: open network */
     {
+        rtw_wpa_reset(u);
+        return RTW_OK;
+    }
+    if(u->ru_ExtSupp)
+    {
+        /* WirelessManager runs the handshake: associate with its RSN IE,
+           it gets the EAPOL frames and installs keys with S2_SETKEY */
+        CopyMem(u->ru_ExtIe, u->ru_RsnIe, u->ru_ExtIeLen);
+        u->ru_RsnIeLen = u->ru_ExtIeLen;
+        u->ru_Wpa = TRUE;
         rtw_wpa_reset(u);
         return RTW_OK;
     }
@@ -390,4 +402,56 @@ void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len)
         eapol_send(u, KI_VER_AES | KI_MIC | KI_SECURE, p + EK_REPLAY, NULL, NULL, 0);
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "WPA2 group key renewed.");
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Keys from an external supplicant (S2_SETKEY)                        */
+
+/* index 0 = pairwise key (as prism2.device), 1-3 = group keys.
+   rsc: receive sequence counter, 6 bytes PN0 first (may be NULL). */
+LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key,
+                    ULONG len, const UBYTE *rsc)
+{
+    static const UBYTE zero[6] = { 0, 0, 0, 0, 0, 0 };
+
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "S2_SETKEY index %ld type %ld len %ld",
+                   index, type, len);
+    if(index > 3)
+        return RTW_EINVAL;
+    if(!rsc)
+        rsc = zero;
+
+    if(type == S2ENC_NONE)
+    {
+        if(index == 0)
+        {
+            rtw_sec_clear_cam(u, RTW_CAM_PAIRWISE);
+            u->ru_TxKey = FALSE;
+        } else {
+            rtw_sec_clear_cam(u, index);
+        }
+        return RTW_OK;
+    }
+    if(type != S2ENC_CCMP || len != 16 || !key)
+        return RTW_ENOTSUP;
+
+    if(index == 0)
+    {
+        if(!u->ru_Associated)
+            return RTW_EINVAL;
+        rtw_sec_write_cam(u, RTW_CAM_PAIRWISE, 0, FALSE, u->ru_Bssid, key);
+        memset(u->ru_TxPn, 0, 6);
+        CopyMem((APTR) rsc, u->ru_RxPn[0], 6);
+        u->ru_TxKey = TRUE;
+        if(!u->ru_PortOpen)
+        {
+            u->ru_PortOpen = TRUE;
+            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Pairwise key set for '%s'.",
+                           (STRPTR) u->ru_CurNet.ssid);
+        }
+    } else {
+        rtw_sec_write_cam(u, (UBYTE) index, (UBYTE) index, TRUE, bcast_addr, key);
+        CopyMem((APTR) rsc, u->ru_RxPn[1], 6);
+    }
+    return RTW_OK;
 }

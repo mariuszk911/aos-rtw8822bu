@@ -35,6 +35,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
        tested: DHCPDISCOVER/OFFER with a phone hotspot (`RtwJoin DHCP`)
    [ ] Roadshow: AddNetInterface + DHCP
 6. [x] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP), tested with a phone hotspot
+   [x] WirelessManager (C:WirelessManager DEVICE rtw8822bu.device) does the handshake
+       itself and sets the keys with S2_SETKEY, like with wifipi.device
    [ ] Roadshow / lwip-amiga end-to-end (lwip-amiga allows one interface at a time)
 
 ## Tools

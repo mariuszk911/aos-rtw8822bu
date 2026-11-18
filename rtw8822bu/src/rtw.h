@@ -203,8 +203,12 @@ struct RtwUnit
     UBYTE              ru_PmkSsid[33];  /* PMK cache key: SSID + passphrase */
     char               ru_PmkPass[64];
     BOOL               ru_PmkValid;
-    UBYTE              ru_RsnIe[24];    /* our RSN IE as sent in the association request */
+    UBYTE              ru_RsnIe[64];    /* RSN IE as sent in the association request */
     UBYTE              ru_RsnIeLen;
+    BOOL               ru_ExtSupp;      /* external supplicant (WirelessManager) does the
+                                           handshake: EAPOL to readers, keys via S2_SETKEY */
+    UBYTE              ru_ExtIe[64];    /* its RSN IE from S2INFO_WPAInfo */
+    UBYTE              ru_ExtIeLen;
     UBYTE              ru_ANonce[32], ru_SNonce[32];
     UBYTE              ru_Ptk[48];      /* KCK 0-15, KEK 16-31, TK 32-47 */
     BOOL               ru_PtkValid;     /* derived (msg 1) */
@@ -326,6 +330,8 @@ void rtw_sec_dump_cam(struct RtwUnit *u, UBYTE idx);
 LONG rtw_wpa_prepare(struct RtwUnit *u, const struct RtwNet *net);
 void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len);
 void rtw_wpa_reset(struct RtwUnit *u);
+LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key,
+                    ULONG len, const UBYTE *rsc);
 
 /* rx.c */
 BOOL  rtw_rx_start(struct RtwUnit *u);

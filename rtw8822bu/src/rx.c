@@ -204,10 +204,14 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
            the keys are installed */
         if(p[6] == 0x88 && p[7] == 0x8e)
         {
-            rtw_wpa_rx_eapol(u, p + 8, plen - 8);
-            return;
+            /* our own supplicant, or pass it on to WirelessManager */
+            if(!u->ru_ExtSupp)
+            {
+                rtw_wpa_rx_eapol(u, p + 8, plen - 8);
+                return;
+            }
         }
-        if(!u->ru_PortOpen)
+        else if(!u->ru_PortOpen)
             return;
         eth = p + 8 - ETH_HLEN;
         eth[12] = p[6];

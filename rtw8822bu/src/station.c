@@ -334,7 +334,7 @@ static void connected(struct RtwUnit *u)
                    (ULONG) u->ru_Bssid[3], (ULONG) u->ru_Bssid[4], (ULONG) u->ru_Bssid[5],
                    (ULONG) u->ru_CurNet.channel, (ULONG) u->ru_Aid, (LONG) u->ru_CurNet.dbm);
     /* with WPA2 the link is usable only after the 4-way handshake (wpa.c) */
-    if(!u->ru_Wpa)
+    if(!u->ru_Wpa || u->ru_ExtSupp)
         rtw_dev_event(u, S2EVENT_CONNECT);
 }
 
@@ -482,7 +482,7 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
         {
             connected(u);
             ret = RTW_OK;
-            if(u->ru_Wpa)
+            if(u->ru_Wpa && !u->ru_ExtSupp)
             {
                 /* the AP starts the 4-way handshake; rx.c feeds wpa.c */
                 ULONG t0 = now_ticks(DOSBase);
