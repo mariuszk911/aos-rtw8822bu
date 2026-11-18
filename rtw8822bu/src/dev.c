@@ -566,7 +566,13 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
                 set_err(io, S2ERR_BAD_STATE, S2WERR_IS_CONFIGURED);
                 break;
             }
-            CopyMem(io->ios2_SrcAddr, u->ru_CurAddr, 6);
+            /* an all-zero or group address means "use the factory one" */
+            if((io->ios2_SrcAddr[0] & 1) ||
+               !(io->ios2_SrcAddr[0] | io->ios2_SrcAddr[1] | io->ios2_SrcAddr[2] |
+                 io->ios2_SrcAddr[3] | io->ios2_SrcAddr[4] | io->ios2_SrcAddr[5]))
+                CopyMem(u->ru_MacAddr, u->ru_CurAddr, 6);
+            else
+                CopyMem(io->ios2_SrcAddr, u->ru_CurAddr, 6);
             if(u->ru_ChipUp)
                 rtw_sta_port_init(u);
             u->ru_Configured = TRUE;

@@ -3,11 +3,11 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N
  *   RtwJoin MyNet            join the open network "MyNet"
  *   RtwJoin                  show the current link
  *   RtwJoin LEAVE            disassociate
- *   RtwJoin LISTEN           print frames no one else reads, until Ctrl-C
+ *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -100,31 +100,66 @@ static void show_link(struct IOSana2Req *io)
                (LONG) io->ios2_Req.io_Error, io->ios2_WireError);
     }
     DeletePool(pool);
+    {
+        struct Sana2DeviceStats st;
+
+        memset(&st, 0, sizeof(st));
+        io->ios2_Req.io_Command = S2_GETGLOBALSTATS;
+        io->ios2_StatData = &st;
+        if(!DoIO((struct IORequest *) io))
+            Printf("Received %ld, sent %ld, unclaimed %ld, bad %ld, overruns %ld\n",
+                   st.PacketsReceived, st.PacketsSent, st.UnknownTypesReceived,
+                   st.BadData, st.Overruns);
+    }
 }
 
-static void listen(struct IOSana2Req *io, struct MsgPort *port)
+static void step(const char *what)
 {
-    ULONG count = 0;
+    PutStr(what);
+    Flush(Output());
+}
 
-    /* fails with S2WERR_IS_CONFIGURED when Roadshow already did it */
+static void listen(struct IOSana2Req *io, struct MsgPort *port, ULONG secs)
+{
+    ULONG count = 0, ticks = 0;
+
+    /* configure with the factory address; fails with S2WERR_IS_CONFIGURED
+       when Roadshow already did it */
+    io->ios2_Req.io_Command = S2_GETSTATIONADDRESS;
+    io->ios2_Req.io_Flags = 0;
+    DoIO((struct IORequest *) io);
+    CopyMem(io->ios2_DstAddr, io->ios2_SrcAddr, SANA2_MAX_ADDR_BYTES);
     io->ios2_Req.io_Command = S2_CONFIGINTERFACE;
     io->ios2_Req.io_Flags = 0;
     DoIO((struct IORequest *) io);
+    step("configured\n");
     io->ios2_Req.io_Command = S2_ONLINE;
     DoIO((struct IORequest *) io);
 
-    PutStr("Listening, Ctrl-C to stop.\n");
+    step("Listening, Ctrl-C to stop.\n");
     for(;;)
     {
-        ULONG sigs;
+        BOOL stop = FALSE;
 
         io->ios2_Req.io_Command = S2_READORPHAN;
         io->ios2_Req.io_Flags = 0;
         io->ios2_Data = rxbuf;
         SendIO((struct IORequest *) io);
-        sigs = Wait((1L << port->mp_SigBit) | SIGBREAKF_CTRL_C);
-        if(sigs & SIGBREAKF_CTRL_C)
+        /* poll so SECS can end it without timer.device */
+        while(!CheckIO((struct IORequest *) io))
         {
+            if((SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) ||
+               (secs && ticks >= secs * TICKS_PER_SECOND))
+            {
+                stop = TRUE;
+                break;
+            }
+            Delay(2);
+            ticks += 2;
+        }
+        if(stop)
+        {
+            step("aborting read\n");
             AbortIO((struct IORequest *) io);
             WaitIO((struct IORequest *) io);
             break;
@@ -143,6 +178,7 @@ static void listen(struct IOSana2Req *io, struct MsgPort *port)
         Printf("  type %04lx  %4ld bytes%s\n", io->ios2_PacketType, io->ios2_DataLength,
                (io->ios2_Req.io_Flags & SANA2IOF_BCAST) ? (STRPTR) "  bcast" :
                (io->ios2_Req.io_Flags & SANA2IOF_MCAST) ? (STRPTR) "  mcast" : (STRPTR) "");
+        Flush(Output());
     }
     Printf("%ld frame(s).\n", count);
 }
@@ -150,7 +186,7 @@ static void listen(struct IOSana2Req *io, struct MsgPort *port)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[6] = { 0, 0, 0, 0, 0, 0 };
+    LONG args[7] = { 0, 0, 0, 0, 0, 0, 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
@@ -159,7 +195,7 @@ int main(void)
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -213,7 +249,7 @@ int main(void)
                 if(!args[4])
                     show_link(io);
                 if(args[5] && rc == RETURN_OK)
-                    listen(io, port);
+                    listen(io, port, args[6] ? *(LONG *) args[6] : 0);
                 CloseDevice((struct IORequest *) io);
             } else {
                 Printf("Cannot open %s unit %ld (error %ld)\n", devname, unit, (LONG) io->ios2_Req.io_Error);

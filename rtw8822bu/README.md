@@ -43,7 +43,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
   Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
 - `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
-  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S` — e.g. `RtwJoin MyNet LISTEN`
+  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N` — e.g. `RtwJoin MyNet LISTEN SECS 20`.
+  Run it in the foreground: started with `run` through the bridge it never produced output.
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.
 - `tools/gen_pwrseq.py`, `tools/gen_defs.py`, `tools/gen_tables.py`: regenerate headers from Linux rtw88 sources.
 

@@ -170,6 +170,7 @@ struct RtwUnit
     ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
     ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
+    ULONG              ru_RxDataSeen;   /* data frames handed to rtw_rx_data */
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
     /* station state (station.c) */

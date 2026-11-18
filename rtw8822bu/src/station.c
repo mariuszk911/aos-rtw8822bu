@@ -48,9 +48,18 @@ static void write_addr(struct RtwUnit *u, ULONG reg, const UBYTE *a)
         rtw_write8(u, reg + i, a[i]);
 }
 
+/* Data frames are only useful once associated. Without this filter the
+   chip hands us every broadcast/multicast data frame of every network on
+   the channel, one USB transfer each, which can swamp the machine. */
+static void data_filter(struct RtwUnit *u, BOOL pass)
+{
+    rtw_write16(u, REG_RXFLTMAP2, pass ? WLAN_RX_FILTER2 : 0);
+}
+
 /* rtw_ops_add_interface() for a station on port 0 */
 void rtw_sta_port_init(struct RtwUnit *u)
 {
+    data_filter(u, u->ru_Associated);
     write_addr(u, PORT0_MACID, u->ru_CurAddr);
     rtw_write32_mask(u, PORT0_NETTYPE, PORT0_NETMASK, RTW_NET_NO_LINK);
     rtw_write8(u, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
@@ -278,8 +287,9 @@ static void connected(struct RtwUnit *u)
     /* rtw_vif_assoc_changed + rtw_vif_port_config */
     rtw_write32_mask(u, PORT0_NETTYPE, PORT0_NETMASK, RTW_NET_MGD_LINKED);
     rtw_write32_mask(u, PORT0_AID, 0x7ff, u->ru_Aid);
-    /* only beacons of our BSS from now on */
+    /* only beacons of our BSS from now on; data frames pass */
     rtw_write32_set(u, REG_RCR, RCR_CBSSID_BCN);
+    data_filter(u, TRUE);
 
     /* rtw_sta_add(): RA info, then media status connect for MAC ID 0 */
     u->ru_RaMask = ap_rate_mask(&u->ru_CurNet);
@@ -287,6 +297,7 @@ static void connected(struct RtwUnit *u)
     rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | BIT(8) | (0UL << 16), 0);
 
     rtw_rx_reset_seq(u);
+    u->ru_RxDataSeen = 0;
     u->ru_JoinState = STA_IDLE;
     u->ru_Associated = TRUE;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
@@ -312,6 +323,7 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
         rtw_write32_mask(u, PORT0_NETTYPE, PORT0_NETMASK, RTW_NET_NO_LINK);
         rtw_write32_mask(u, PORT0_AID, 0x7ff, 0);
         rtw_write32_clr(u, REG_RCR, RCR_CBSSID_BCN);
+        data_filter(u, FALSE);
     }
     memset(u->ru_Bssid, 0, 6);
     write_addr(u, PORT0_BSSID, u->ru_Bssid);
