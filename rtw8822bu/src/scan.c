@@ -146,10 +146,10 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
         rtw_write32_set(u, REG_RCR, BIT(7));
 
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                   "Scan: %ld ms, %ld frames, %ld networks (total %ld xfers, %ld CRC, %ld C2H, %ld short, %ld bad)",
+                   "Scan: %ld ms, %ld frames, %ld networks (total %ld xfers, %ld empty, %ld CRC, %ld C2H, %ld short, %ld bad)",
                    (now_ticks(DOSBase) - t_start) * 1000 / TICKS_PER_SECOND,
                    u->ru_RxFrames - frames0, u->ru_NumNets,
-                   u->ru_RxXfers, u->ru_RxCrc, u->ru_RxC2H, u->ru_RxShort, u->ru_RxBad);
+                   u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxCrc, u->ru_RxC2H, u->ru_RxShort, u->ru_RxBad);
     CloseLibrary(DOSBase);
     return RTW_OK;
 }

@@ -171,7 +171,12 @@ struct RtwUnit
     ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
     ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
+    ULONG              ru_RxEmpty;      /* zero-length transfers */
+    UWORD              ru_RxEmptyRun;   /* ... in a row */
+    ULONG              ru_WdXfers, ru_WdEmpty;
+    UWORD              ru_WdTicks, ru_WdLogged;
     ULONG              ru_RxDataSeen;   /* data frames handed to rtw_rx_data */
+    ULONG              ru_CmdTrace;     /* SANA-II commands logged */
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
     /* station state (station.c) */
@@ -185,9 +190,32 @@ struct RtwUnit
     UWORD              ru_BcnSeen;      /* our AP's beacons since the last watchdog tick */
     UWORD              ru_BcnMiss;      /* watchdog ticks in a row without one */
     UBYTE              ru_TxSn;         /* last TX report sequence number */
+    UWORD              ru_TxSeq;        /* software sequence number for data frames */
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
+
+    /* WPA2-PSK (wpa.c) */
+    BOOL               ru_Wpa;          /* RSN in use on the current network */
+    BOOL               ru_PortOpen;     /* data allowed: open network or keys installed */
+    char               ru_Passphrase[64];
+    UBYTE              ru_Pmk[32];
+    UBYTE              ru_PmkSsid[33];  /* PMK cache key: SSID + passphrase */
+    char               ru_PmkPass[64];
+    BOOL               ru_PmkValid;
+    UBYTE              ru_RsnIe[24];    /* our RSN IE as sent in the association request */
+    UBYTE              ru_RsnIeLen;
+    UBYTE              ru_ANonce[32], ru_SNonce[32];
+    UBYTE              ru_Ptk[48];      /* KCK 0-15, KEK 16-31, TK 32-47 */
+    BOOL               ru_PtkValid;     /* derived (msg 1) */
+    BOOL               ru_TxKey;        /* pairwise key installed: encrypt TX */
+    UBYTE              ru_Replay[8];
+    BOOL               ru_ReplayValid;
+    UBYTE              ru_TxPn[6];      /* next CCMP packet number, PN0 first */
+    UBYTE              ru_RxPn[2][6];   /* last PN seen: [0] pairwise, [1] group */
+    ULONG              ru_RandCtr;
+    ULONG              ru_RxReplays, ru_RxUndecrypted;
+    UWORD              ru_DiagTicks;    /* watchdog ticks left with counter logging */
 
     /* scan state (scan.c) */
     BOOL               ru_Scanning;
@@ -231,6 +259,12 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
 /* hal_usb.c */
 #define RTW_TXBUF_SIZE 8192
 #define RTW_RXBUF_SIZE 32768
+/* bytes requested per bulk IN read: one frame (+ descriptor and PHY status)
+   always fits without RX aggregation; a pending 32 KB read made Poseidon's
+   xHCI driver load the CPU */
+#ifndef RTW_RX_READ
+#define RTW_RX_READ 4096
+#endif
 BOOL rtw_check_hw_ready(struct RtwUnit *u, ULONG addr, ULONG mask, ULONG target);
 LONG rtw_usb_write_data(struct RtwUnit *u, UBYTE qsel, UBYTE offset, BOOL ls,
                         const UBYTE *buf, ULONG size);
@@ -279,6 +313,19 @@ void rtw_sta_watchdog(struct RtwUnit *u);
 /* scan.c */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
 void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
+
+/* sec.c */
+/* RTW_CAM_AES (4) comes from linux_defs.h */
+void rtw_sec_write_cam(struct RtwUnit *u, UBYTE idx, UBYTE keyid, BOOL group,
+                       const UBYTE *addr, const UBYTE key[16]);
+void rtw_sec_clear_cam(struct RtwUnit *u, UBYTE idx);
+void rtw_sec_dump_cam(struct RtwUnit *u, UBYTE idx);
+
+/* wpa.c */
+#define RTW_CAM_PAIRWISE 4              /* first CAM entry after the 4 default keys */
+LONG rtw_wpa_prepare(struct RtwUnit *u, const struct RtwNet *net);
+void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len);
+void rtw_wpa_reset(struct RtwUnit *u);
 
 /* rx.c */
 BOOL  rtw_rx_start(struct RtwUnit *u);

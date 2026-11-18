@@ -100,12 +100,13 @@ static LONG send_auth(struct RtwUnit *u)
 
 static LONG send_assoc_req(struct RtwUnit *u)
 {
-    UBYTE f[24 + 4 + 34 + 10 + 6];
+    UBYTE f[24 + 4 + 34 + 10 + 6 + 24];
     struct RtwNet *net = &u->ru_CurNet;
     ULONG n = mgmt_header(u, f, 0x0);
     UWORD capab, i, first, count;
 
-    capab = WLAN_CAPAB_ESS | (net->capab & (WLAN_CAPAB_SHORT_PRE | WLAN_CAPAB_SHORT_SLOT));
+    capab = WLAN_CAPAB_ESS | (net->capab & (WLAN_CAPAB_SHORT_PRE | WLAN_CAPAB_SHORT_SLOT)) |
+            (u->ru_Wpa ? WLAN_CAPAB_PRIVACY : 0);
     f[n++] = capab; f[n++] = capab >> 8;
     f[n++] = 10; f[n++] = 0;             /* listen interval (beacons) */
 
@@ -127,6 +128,11 @@ static LONG send_assoc_req(struct RtwUnit *u)
         f[n++] = count - 8;
         for(i = 8; i < count; i++)
             f[n++] = ra_rates[first + i];
+    }
+    if(u->ru_Wpa)                        /* RSN IE, repeated in EAPOL msg 2 */
+    {
+        CopyMem(u->ru_RsnIe, f + n, u->ru_RsnIeLen);
+        n += u->ru_RsnIeLen;
     }
     return rtw_tx_mgmt(u, f, n);
 }
@@ -327,7 +333,9 @@ static void connected(struct RtwUnit *u)
                    (ULONG) u->ru_Bssid[0], (ULONG) u->ru_Bssid[1], (ULONG) u->ru_Bssid[2],
                    (ULONG) u->ru_Bssid[3], (ULONG) u->ru_Bssid[4], (ULONG) u->ru_Bssid[5],
                    (ULONG) u->ru_CurNet.channel, (ULONG) u->ru_Aid, (LONG) u->ru_CurNet.dbm);
-    rtw_dev_event(u, S2EVENT_CONNECT);
+    /* with WPA2 the link is usable only after the 4-way handshake (wpa.c) */
+    if(!u->ru_Wpa)
+        rtw_dev_event(u, S2EVENT_CONNECT);
 }
 
 void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
@@ -338,6 +346,8 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
         send_deauth(u, 3);                             /* STA is leaving */
     u->ru_Associated = FALSE;
     u->ru_JoinState = STA_IDLE;
+    rtw_wpa_reset(u);
+    u->ru_PortOpen = FALSE;
     if(was)
     {
         rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | (0UL << 16), 0);
@@ -361,8 +371,35 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
 #define BEACON_LOSS_TICKS 3
 void rtw_sta_watchdog(struct RtwUnit *u)
 {
+    /* load check: USB transfers per tick, logged while they are high and
+       a few times at start (bring-up aid) */
+    {
+        ULONG x = u->ru_RxXfers - u->ru_WdXfers, e = u->ru_RxEmpty - u->ru_WdEmpty;
+
+        u->ru_WdXfers = u->ru_RxXfers;
+        u->ru_WdEmpty = u->ru_RxEmpty;
+        if(u->ru_WdTicks < 5 || x + e > 100 * RTW_WATCHDOG_SECS)
+        {
+            u->ru_WdTicks++;
+            if(u->ru_WdLogged < 40)
+            {
+                u->ru_WdLogged++;
+                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                               "load: %ld xfers + %ld empty in %ld s (frames %ld, assoc %ld)",
+                               x, e, (ULONG) RTW_WATCHDOG_SECS, u->ru_RxFrames, (ULONG) u->ru_Associated);
+            }
+        }
+    }
     if(!u->ru_Associated || u->ru_Scanning)
         return;
+    if(u->ru_DiagTicks)
+    {
+        u->ru_DiagTicks--;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                       "diag: rx frames %ld crc %ld undecrypted %ld replays %ld delivered %ld, sent %ld, bcn %ld",
+                       u->ru_RxFrames, u->ru_RxCrc, u->ru_RxUndecrypted, u->ru_RxReplays,
+                       u->ru_Stats.PacketsReceived, u->ru_Stats.PacketsSent, (ULONG) u->ru_BcnSeen);
+    }
     if(u->ru_BcnSeen)
         u->ru_BcnMiss = 0;
     else if(++u->ru_BcnMiss >= BEACON_LOSS_TICKS)
@@ -403,11 +440,11 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
             return RTW_ENOENT;
         }
     }
-    if(net->capab & WLAN_CAPAB_PRIVACY)
     {
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
-                       "'%s' is encrypted; only open networks are supported yet.", (STRPTR) ssid);
-        return RTW_ENOTSUP;
+        /* RSN check, our RSN IE and the PMK (may take a moment: PBKDF2) */
+        LONG err;
+        if((err = rtw_wpa_prepare(u, net)))
+            return err;
     }
     if(!(DOSBase = OpenLibrary("dos.library", 39)))
         return RTW_EINVAL;
@@ -445,6 +482,28 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
         {
             connected(u);
             ret = RTW_OK;
+            if(u->ru_Wpa)
+            {
+                /* the AP starts the 4-way handshake; rx.c feeds wpa.c */
+                ULONG t0 = now_ticks(DOSBase);
+
+                phase = "WPA2 handshake";
+                while(!u->ru_PortOpen && u->ru_Associated && u->ru_RxRunning &&
+                      now_ticks(DOSBase) - t0 < 4 * TICKS_PER_SECOND)
+                {
+                    if(!rtw_rx_poll(u))
+                        psdDelayMS(2);
+                }
+                if(!u->ru_PortOpen)
+                {
+                    psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                                   "WPA2 handshake with '%s' did not complete (wrong passphrase?).",
+                                   (STRPTR) ssid);
+                    rtw_sta_leave(u, TRUE);
+                    CloseLibrary(DOSBase);
+                    return RTW_EAUTH;
+                }
+            }
         }
     }
     CloseLibrary(DOSBase);

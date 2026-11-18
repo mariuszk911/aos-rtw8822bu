@@ -3,12 +3,14 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K
  *   RtwJoin MyNet            join the open network "MyNet"
+ *   RtwJoin MyNet PASS xyz   join a WPA2-PSK (CCMP) network
  *   RtwJoin                  show the current link
  *   RtwJoin LEAVE            disassociate
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
+ *   RtwJoin ARP 10.0.0.1 FROM 10.0.0.9   ARP request, waits for the (unicast) reply
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -200,7 +202,8 @@ static UWORD ip_csum(const UBYTE *p, ULONG n)
 
 static void dhcp_test(struct IOSana2Req *io, ULONG secs)
 {
-    static const UBYTE xid[4] = { 0x52, 0x74, 0x77, 0x31 };
+    UBYTE xid[4];
+    struct DateStamp ds;
     UBYTE mac[6], *ip = txbuf, *udp = txbuf + 20, *bp = txbuf + 28, *o;
     ULONG len, ticks = 0, frames = 0;
     UWORD c;
@@ -214,6 +217,9 @@ static void dhcp_test(struct IOSana2Req *io, ULONG secs)
         return;
     }
     CopyMem(io->ios2_SrcAddr, mac, 6);
+    /* a new transaction ID each run, or the server may see a retransmission */
+    DateStamp(&ds);
+    xid[0] = 0x52; xid[1] = ds.ds_Minute; xid[2] = ds.ds_Tick >> 8; xid[3] = ds.ds_Tick;
     /* configure/online in case nothing else did (Roadshow not running) */
     CopyMem(mac, io->ios2_SrcAddr, 6);
     io->ios2_Req.io_Command = S2_CONFIGINTERFACE;
@@ -296,19 +302,105 @@ static void dhcp_test(struct IOSana2Req *io, ULONG secs)
         Printf("No offer (%ld IP frame(s) received).\n", frames);
 }
 
+/* ARP request "who has target" from address 'src'; wait for the reply,
+   which comes back unicast (pairwise key with WPA2). */
+static void arp_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *target, ULONG secs)
+{
+    UBYTE mac[6], *a = txbuf;
+    ULONG ticks = 0, frames = 0;
+    BOOL got = FALSE;
+
+    io->ios2_Req.io_Command = S2_GETSTATIONADDRESS;
+    io->ios2_Req.io_Flags = 0;
+    DoIO((struct IORequest *) io);
+    CopyMem(io->ios2_SrcAddr, mac, 6);
+
+    memset(txbuf, 0, 28);
+    a[1] = 1; a[2] = 0x08; a[4] = 6; a[5] = 4; a[7] = 1;   /* Ethernet/IPv4, request */
+    CopyMem(mac, a + 8, 6);
+    CopyMem((APTR) src, a + 14, 4);
+    CopyMem((APTR) target, a + 24, 4);
+
+    io->ios2_Req.io_Command = S2_BROADCAST;
+    io->ios2_Req.io_Flags = 0;
+    io->ios2_PacketType = 0x0806;
+    io->ios2_Data = txbuf;
+    io->ios2_DataLength = 28;
+    if(DoIO((struct IORequest *) io))
+    {
+        Printf("Sending ARP failed: error %ld, wire error %ld\n",
+               (LONG) io->ios2_Req.io_Error, io->ios2_WireError);
+        return;
+    }
+    step("ARP request sent, waiting for the reply...\n");
+    while(!got && ticks < secs * TICKS_PER_SECOND)
+    {
+        io->ios2_Req.io_Command = CMD_READ;
+        io->ios2_Req.io_Flags = 0;
+        io->ios2_PacketType = 0x0806;
+        io->ios2_Data = rxbuf;
+        SendIO((struct IORequest *) io);
+        while(!CheckIO((struct IORequest *) io) && ticks < secs * TICKS_PER_SECOND)
+        {
+            Delay(2);
+            ticks += 2;
+        }
+        if(!CheckIO((struct IORequest *) io))
+        {
+            AbortIO((struct IORequest *) io);
+            WaitIO((struct IORequest *) io);
+            break;
+        }
+        WaitIO((struct IORequest *) io);
+        if(io->ios2_Req.io_Error)
+            break;
+        frames++;
+        if(rxbuf[7] == 2 && !memcmp(rxbuf + 14, target, 4))
+        {
+            PutStr("ARP reply: ");
+            print_mac(rxbuf + 8);
+            Printf(" is %ld.%ld.%ld.%ld%s\n", (ULONG) target[0], (ULONG) target[1],
+                   (ULONG) target[2], (ULONG) target[3],
+                   (io->ios2_Req.io_Flags & SANA2IOF_BCAST) ? (STRPTR) " (broadcast)" : (STRPTR) " (unicast)");
+            got = TRUE;
+        }
+    }
+    if(!got)
+        Printf("No ARP reply (%ld ARP frame(s) received).\n", frames);
+}
+
+static BOOL parse_ip(const char *s, UBYTE *ip)
+{
+    ULONG i, v;
+
+    for(i = 0; i < 4; i++)
+    {
+        if(*s < '0' || *s > '9')
+            return FALSE;
+        for(v = 0; *s >= '0' && *s <= '9'; s++)
+            v = v * 10 + (*s - '0');
+        if(v > 255)
+            return FALSE;
+        ip[i] = v;
+        if(i < 3 && *s++ != '.')
+            return FALSE;
+    }
+    return *s == 0;
+}
+
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[11] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
     struct IOSana2Req *io;
-    struct TagItem bufman[3], opts[4];
+    struct TagItem bufman[3], opts[6];
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -347,6 +439,11 @@ int main(void)
                         {
                             opts[n].ti_Tag = S2INFO_BSSID; opts[n++].ti_Data = (ULONG) bssid;
                         }
+                        if(args[8])
+                        {
+                            opts[n].ti_Tag = S2INFO_Passphrase; opts[n++].ti_Data = args[8];
+                            opts[n].ti_Tag = S2INFO_Encryption; opts[n++].ti_Data = S2ENC_CCMP;
+                        }
                         Printf("Joining '%s'...\n", (STRPTR) args[0]);
                     }
                     opts[n].ti_Tag = TAG_END;
@@ -361,6 +458,16 @@ int main(void)
                 }
                 if(!args[4])
                     show_link(io);
+                if(args[9] && rc == RETURN_OK)
+                {
+                    UBYTE target[4], from[4];
+
+                    if(!parse_ip((const char *) args[9], target) ||
+                       !parse_ip(args[10] ? (const char *) args[10] : "0.0.0.0", from))
+                        PutStr("ARP and FROM must be IPv4 addresses\n");
+                    else
+                        arp_test(io, from, target, args[6] ? *(LONG *) args[6] : 5);
+                }
                 if(args[7] && rc == RETURN_OK)
                     dhcp_test(io, args[6] ? *(LONG *) args[6] : 10);
                 if(args[5] && rc == RETURN_OK)

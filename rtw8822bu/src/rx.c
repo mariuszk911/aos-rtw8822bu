@@ -82,13 +82,13 @@ static void rtw_rx_c2h(struct RtwUnit *u, const UBYTE *c2h, ULONG len)
 }
 
 /* Data frame from the AP (FromDS) -> Ethernet II / 802.3 frame. */
-static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len)
+static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted)
 {
     UBYTE fc0 = hdr[0], fc1 = hdr[1], subtype = fc0 >> 4;
     BOOL qos = (subtype & 0x8) != 0;
     UBYTE da[6], sa[6];
     UBYTE *p, *eth;
-    ULONG hdrlen, plen, idx;
+    ULONG hdrlen, plen, idx, tail = 0;
     UWORD seqctrl;
 
     /* first data frames seen, whatever happens to them (bring-up aid) */
@@ -147,17 +147,52 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len)
         u->ru_Stats.BadData++;
         return;
     }
-    /* hardware decryption comes with the security code */
     if(fc1 & FC1_PROTECTED)
     {
-        u->ru_RxProtected++;
+        /* decrypted by the hardware: the CCMP header follows the 802.11
+           header and the MIC sits before the FCS (RCR APP_MIC/APP_ICV) */
+        const UBYTE *iv = hdr + hdrlen;
+        UBYTE pn[6], *last;
+        int i;
+
+        if(!decrypted)
+        {
+            u->ru_RxUndecrypted++;
+            return;
+        }
+        if(len < hdrlen + 8 + 8 + 4 || !(iv[3] & 0x20))
+        {
+            u->ru_Stats.BadData++;
+            return;
+        }
+        pn[0] = iv[0]; pn[1] = iv[1];
+        pn[2] = iv[4]; pn[3] = iv[5]; pn[4] = iv[6]; pn[5] = iv[7];
+        /* replay protection: PN must grow, per key (pairwise / group) */
+        last = u->ru_RxPn[(hdr[4] & 1) ? 1 : 0];
+        for(i = 5; i >= 0 && pn[i] == last[i]; i--)
+            ;
+        if(i < 0 || pn[i] < last[i])
+        {
+            u->ru_RxReplays++;
+            return;
+        }
+        CopyMem(pn, last, 6);
+        hdrlen += 8;
+        tail = 8;
+    }
+    else if(u->ru_Wpa && u->ru_TxKey)
+    {
+        /* keys are installed: unprotected data is not accepted any more */
+        u->ru_RxUndecrypted++;
         return;
     }
 
     CopyMem(hdr + 4, da, 6);
     CopyMem(hdr + 16, sa, 6);
     p = hdr + hdrlen;
-    plen = len - 4 - hdrlen;                  /* FCS is appended (BIT_APP_FCS) */
+    if(len < hdrlen + tail + 4)
+        return;
+    plen = len - 4 - tail - hdrlen;           /* FCS is appended (BIT_APP_FCS) */
 
     /* RFC 1042 / bridge-tunnel SNAP header -> Ethernet II */
     if(plen >= 8 && p[0] == 0xaa && p[1] == 0xaa && p[2] == 0x03 &&
@@ -165,11 +200,22 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len)
        ((p[5] == 0x00 && !(p[6] == 0x80 && p[7] == 0xf3) && !(p[6] == 0x81 && p[7] == 0x37)) ||
         p[5] == 0xf8))
     {
+        /* 802.1X: EAPOL goes to the handshake, nothing else passes until
+           the keys are installed */
+        if(p[6] == 0x88 && p[7] == 0x8e)
+        {
+            rtw_wpa_rx_eapol(u, p + 8, plen - 8);
+            return;
+        }
+        if(!u->ru_PortOpen)
+            return;
         eth = p + 8 - ETH_HLEN;
         eth[12] = p[6];
         eth[13] = p[7];
         plen -= 8;
     } else {
+        if(!u->ru_PortOpen)
+            return;
         /* anything else is passed on as 802.3 with a length field */
         eth = p - ETH_HLEN;
         eth[12] = plen >> 8;
@@ -186,7 +232,7 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len)
     rtw_rx_deliver(u, eth, plen + ETH_HLEN);
 }
 
-static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm)
+static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm, BOOL decrypted)
 {
     if(len < 24 + 4)
         return;
@@ -200,7 +246,7 @@ static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm)
             break;
         case 2:                                /* data */
             if(!u->ru_Scanning)
-                rtw_rx_data(u, hdr, len);
+                rtw_rx_data(u, hdr, len, decrypted);
             break;
     }
 }
@@ -253,7 +299,9 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
                 if(dbm < -120) dbm = -120;
             }
             u->ru_RxFrames++;
-            rtw_rx_frame(u, d + offset, pkt_len, dbm);
+            /* ENC_TYPE set, not left for software, no ICV error */
+            rtw_rx_frame(u, d + offset, pkt_len, dbm,
+                         ((w0 >> 20) & 7) && !(w0 & BIT(27)) && !(w0 & BIT(15)));
         }
         d += (total + 7) & ~7;
     }
@@ -264,7 +312,7 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
 
 static void rtw_rx_submit(struct RtwUnit *u, UWORD i)
 {
-    psdSendPipe(u->ru_RxPipe[i], u->ru_RxBuf[i], RTW_RXBUF_SIZE);
+    psdSendPipe(u->ru_RxPipe[i], u->ru_RxBuf[i], RTW_RX_READ);
     u->ru_RxPending[i] = TRUE;
 }
 
@@ -320,7 +368,29 @@ BOOL rtw_rx_complete(struct RtwUnit *u, struct PsdPipe *pp)
     {
         u->ru_RxErrRun = 0;
         u->ru_RxXfers++;
-        rtw_rx_buffer(u, u->ru_RxBuf[i], psdGetPipeActual(pp));
+        ULONG actual = psdGetPipeActual(pp);
+
+        /* the xHCI driver can report more than was received; never parse
+           (and write into) anything past the buffer */
+        if(actual > RTW_RXBUF_SIZE)
+        {
+            if(++u->ru_RxBad <= 6)
+                psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                               "Bulk IN reported %ld bytes for a %ld byte buffer.",
+                               actual, (ULONG) RTW_RXBUF_SIZE);
+            actual = RTW_RXBUF_SIZE;
+        }
+        if(actual)
+        {
+            u->ru_RxEmptyRun = 0;
+            rtw_rx_buffer(u, u->ru_RxBuf[i], actual);
+        } else {
+            /* empty completions can come back to back from the host
+               controller; resubmitting at once would starve the system */
+            u->ru_RxEmpty++;
+            if(++u->ru_RxEmptyRun > 4)
+                psdDelayMS(2);
+        }
     }
     else if(u->ru_RxRunning)
     {

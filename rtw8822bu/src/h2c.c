@@ -168,6 +168,8 @@ void rtw_coex_wifi_only_init(struct RtwUnit *u)
 void rtw_core_start_cfg(struct RtwUnit *u)
 {
     rtw_write16(u, REG_CR, rtw_read16(u, REG_CR) | RTW_SEC_ENGINE_EN);
+    /* TX encryption + RX decryption, default key search (0xcf), exactly
+       what Linux rtw88 writes (checked in a usbmon capture) */
     rtw_write16(u, RTW_SEC_CONFIG, rtw_read16(u, RTW_SEC_CONFIG) | 0x00cf);
     /* scanning value from the trace: CBSSID_BCN off so beacons of all BSSes pass */
     rtw_write32(u, REG_RCR, 0xf410400e);

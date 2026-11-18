@@ -253,8 +253,10 @@ AROS_UFH0(void, rtwUnitTask)
 #ifdef RTW_RX_AGG
                 rtw_usb_rx_agg(u, TRUE);
 #endif
+#ifndef RTW_NO_RX
                 if(!rtw_rx_start(u))
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
+#endif
             }
 
             /* watchdog tick (rtw88 runs its watchdog every 2 s) */
