@@ -31,7 +31,9 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
        until association works)
    [x] Open-network association (auth/assoc, port/BSSID/AID, media status + RA H2C),
        S2_SETOPTIONS / S2_GETNETWORKINFO / S2_ONEVENT (untested on hardware)
-   [ ] TX data path for Roadshow
+   [x] TX data path (CMD_WRITE/S2_BROADCAST/S2_MULTICAST, RAW), beacon-loss watchdog;
+       tested: DHCPDISCOVER/OFFER with a phone hotspot (`RtwJoin DHCP`)
+   [ ] Roadshow: AddNetInterface + DHCP
 6. [ ] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP)
 
 ## Tools
@@ -43,7 +45,8 @@ Design: one binary. Like asixeth.class, the class binds the USB device and will 
   Use instead of PsdErrorlog, which holds Poseidon's write lock while printing.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
 - `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
-  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N` — e.g. `RtwJoin MyNet LISTEN SECS 20`.
+  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S` — e.g. `RtwJoin MyNet LISTEN SECS 20`;
+  `RtwJoin DHCP` sends a DHCPDISCOVER and prints the offer (end-to-end test without Roadshow).
   Run it in the foreground: started with `run` through the bridge it never produced output.
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.
 - `tools/gen_pwrseq.py`, `tools/gen_defs.py`, `tools/gen_tables.py`: regenerate headers from Linux rtw88 sources.

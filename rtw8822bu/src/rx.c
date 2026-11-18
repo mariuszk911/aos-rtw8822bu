@@ -58,7 +58,24 @@ void rtw_rx_reset_seq(struct RtwUnit *u)
 static void rtw_rx_c2h(struct RtwUnit *u, const UBYTE *c2h, ULONG len)
 {
     u->ru_RxC2H++;
-    /* firmware reports (TX reports, RA info, ...) are not used yet */
+    /* CCX TX report (rtw_tx_report_handle, V0): status 0 = acked */
+    if(c2h[0] == 0x03 && len >= 2 + 7)
+    {
+        const UBYTE *pl = c2h + 2;
+        BOOL ok = (pl[0] & 0xc0) == 0;
+
+        u->ru_TxReports++;
+        if(ok)
+            u->ru_TxAcked++;
+        if(u->ru_TxReports <= 10)
+            psdAddErrorMsg(ok ? RETURN_OK : RETURN_WARN, (STRPTR) rtw_libname,
+                           "TX report sn=%02lx %s (%02lx %02lx %02lx %02lx %02lx %02lx %02lx)",
+                           (ULONG) (pl[6] & 0xfc), ok ? (STRPTR) "acked" : (STRPTR) "FAILED",
+                           (ULONG) pl[0], (ULONG) pl[1], (ULONG) pl[2], (ULONG) pl[3],
+                           (ULONG) pl[4], (ULONG) pl[5], (ULONG) pl[6]);
+        return;
+    }
+    /* other firmware reports (RA info, ...) are not used yet */
     if(u->ru_RxC2H <= 4)
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "C2H id 0x%02lx, %ld bytes",
                        (ULONG) c2h[0], len);

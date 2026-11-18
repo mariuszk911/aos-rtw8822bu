@@ -6,6 +6,8 @@
 #include "common.h"
 #include "rtw.h"
 
+#include <devices/timer.h>
+
 const char rtw_libname[] = MOD_NAME_STRING;
 
 struct AutoBindData
@@ -255,11 +257,28 @@ AROS_UFH0(void, rtwUnitTask)
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
             }
 
+            /* watchdog tick (rtw88 runs its watchdog every 2 s) */
+            struct MsgPort *tport = CreateMsgPort();
+            struct timerequest *tr = tport ? (struct timerequest *) CreateIORequest(tport, sizeof(*tr)) : NULL;
+            BOOL timer = tr && !OpenDevice("timer.device", UNIT_VBLANK, (struct IORequest *) tr, 0);
+
+            if(timer)
+            {
+                tr->tr_node.io_Command = TR_ADDREQUEST;
+                tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
+                tr->tr_time.tv_micro = 0;
+                SendIO((struct IORequest *) tr);
+            } else {
+                psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "No timer, watchdog disabled.");
+            }
+
             /* Bulk IN completions arrive on the task port, SANA-II requests
                on the unit port. Register I/O inside either handler can eat
                the port signals (psdWaitPipe restores them, but be safe):
                only Wait() once both ports are empty. */
             mask = (1L << port->mp_SigBit) | (1L << u->ru_TaskMsgPort->mp_SigBit) | SIGBREAKF_CTRL_C;
+            if(timer)
+                mask |= 1L << tport->mp_SigBit;
             for(;;)
             {
                 BOOL busy = rtw_rx_poll(u) != 0;
@@ -267,6 +286,15 @@ AROS_UFH0(void, rtwUnitTask)
                 if((io = (struct IOSana2Req *) GetMsg(port)))
                 {
                     rtw_dev_process(u, io);
+                    busy = TRUE;
+                }
+                if(timer && GetMsg(tport))
+                {
+                    rtw_sta_watchdog(u);
+                    tr->tr_node.io_Command = TR_ADDREQUEST;
+                    tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
+                    tr->tr_time.tv_micro = 0;
+                    SendIO((struct IORequest *) tr);
                     busy = TRUE;
                 }
                 if(busy)
@@ -279,6 +307,17 @@ AROS_UFH0(void, rtwUnitTask)
                 if(sigs & SIGBREAKF_CTRL_C)
                     break;
             }
+
+            if(timer)
+            {
+                AbortIO((struct IORequest *) tr);
+                WaitIO((struct IORequest *) tr);
+                CloseDevice((struct IORequest *) tr);
+            }
+            if(tr)
+                DeleteIORequest((struct IORequest *) tr);
+            if(tport)
+                DeleteMsgPort(tport);
 
             if(u->ru_ChipUp && u->ru_Associated)
                 rtw_sta_leave(u, TRUE);

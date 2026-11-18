@@ -3,11 +3,12 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S
  *   RtwJoin MyNet            join the open network "MyNet"
  *   RtwJoin                  show the current link
  *   RtwJoin LEAVE            disassociate
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
+ *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -183,10 +184,122 @@ static void listen(struct IOSana2Req *io, struct MsgPort *port, ULONG secs)
     Printf("%ld frame(s).\n", count);
 }
 
+/* DHCPDISCOVER as an IP packet (S2_BROADCAST, type 0x0800); wait for an
+   offer with CMD_READ. Exercises TX, RX and buffer management. */
+static UBYTE txbuf[400];
+
+static UWORD ip_csum(const UBYTE *p, ULONG n)
+{
+    ULONG sum = 0;
+    for(; n > 1; n -= 2, p += 2)
+        sum += ((UWORD) p[0] << 8) | p[1];
+    while(sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    return (UWORD) ~sum;
+}
+
+static void dhcp_test(struct IOSana2Req *io, ULONG secs)
+{
+    static const UBYTE xid[4] = { 0x52, 0x74, 0x77, 0x31 };
+    UBYTE mac[6], *ip = txbuf, *udp = txbuf + 20, *bp = txbuf + 28, *o;
+    ULONG len, ticks = 0, frames = 0;
+    UWORD c;
+    BOOL got = FALSE;
+
+    io->ios2_Req.io_Command = S2_GETSTATIONADDRESS;
+    io->ios2_Req.io_Flags = 0;
+    if(DoIO((struct IORequest *) io))
+    {
+        PutStr("S2_GETSTATIONADDRESS failed\n");
+        return;
+    }
+    CopyMem(io->ios2_SrcAddr, mac, 6);
+    /* configure/online in case nothing else did (Roadshow not running) */
+    CopyMem(mac, io->ios2_SrcAddr, 6);
+    io->ios2_Req.io_Command = S2_CONFIGINTERFACE;
+    DoIO((struct IORequest *) io);
+    io->ios2_Req.io_Command = S2_ONLINE;
+    DoIO((struct IORequest *) io);
+
+    memset(txbuf, 0, sizeof(txbuf));
+    bp[0] = 1; bp[1] = 1; bp[2] = 6;                  /* BOOTREQUEST, Ethernet */
+    CopyMem((APTR) xid, bp + 4, 4);
+    bp[10] = 0x80;                                    /* broadcast flag */
+    CopyMem(mac, bp + 28, 6);                         /* chaddr */
+    o = bp + 236;
+    *o++ = 99; *o++ = 130; *o++ = 83; *o++ = 99;      /* magic cookie */
+    *o++ = 53; *o++ = 1; *o++ = 1;                    /* DHCPDISCOVER */
+    *o++ = 55; *o++ = 3; *o++ = 1; *o++ = 3; *o++ = 6; /* mask, router, DNS */
+    *o++ = 255;
+    len = 28 + 300;                                   /* BOOTP minimum 300 */
+
+    ip[0] = 0x45; ip[2] = len >> 8; ip[3] = len;
+    ip[4] = 0x12; ip[5] = 0x34; ip[8] = 64; ip[9] = 17;
+    ip[16] = ip[17] = ip[18] = ip[19] = 255;          /* 0.0.0.0 -> 255.255.255.255 */
+    c = ip_csum(ip, 20); ip[10] = c >> 8; ip[11] = c;
+    udp[1] = 68; udp[3] = 67;
+    udp[4] = (len - 20) >> 8; udp[5] = len - 20;      /* UDP checksum 0 = none */
+
+    io->ios2_Req.io_Command = S2_BROADCAST;
+    io->ios2_Req.io_Flags = 0;
+    io->ios2_PacketType = 0x0800;
+    io->ios2_Data = txbuf;
+    io->ios2_DataLength = len;
+    if(DoIO((struct IORequest *) io))
+    {
+        Printf("Sending DHCPDISCOVER failed: error %ld, wire error %ld\n",
+               (LONG) io->ios2_Req.io_Error, io->ios2_WireError);
+        return;
+    }
+    step("DHCPDISCOVER sent, waiting for an offer...\n");
+
+    while(!got && ticks < secs * TICKS_PER_SECOND)
+    {
+        io->ios2_Req.io_Command = CMD_READ;
+        io->ios2_Req.io_Flags = 0;
+        io->ios2_PacketType = 0x0800;
+        io->ios2_Data = rxbuf;
+        SendIO((struct IORequest *) io);
+        while(!CheckIO((struct IORequest *) io) && ticks < secs * TICKS_PER_SECOND &&
+              !(SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C))
+        {
+            Delay(2);
+            ticks += 2;
+        }
+        if(!CheckIO((struct IORequest *) io))
+        {
+            AbortIO((struct IORequest *) io);
+            WaitIO((struct IORequest *) io);
+            break;
+        }
+        WaitIO((struct IORequest *) io);
+        if(io->ios2_Req.io_Error)
+        {
+            Printf("Read failed: error %ld, wire error %ld\n",
+                   (LONG) io->ios2_Req.io_Error, io->ios2_WireError);
+            break;
+        }
+        frames++;
+        /* UDP to port 68, BOOTREPLY with our xid */
+        if(io->ios2_DataLength >= 28 + 240 && rxbuf[9] == 17 &&
+           rxbuf[22] == 0 && rxbuf[23] == 68 && rxbuf[28] == 2 &&
+           !memcmp(rxbuf + 28 + 4, xid, 4))
+        {
+            const UBYTE *y = rxbuf + 28 + 16, *sv = rxbuf + 12;
+            Printf("DHCPOFFER from %ld.%ld.%ld.%ld: %ld.%ld.%ld.%ld\n",
+                   (ULONG) sv[0], (ULONG) sv[1], (ULONG) sv[2], (ULONG) sv[3],
+                   (ULONG) y[0], (ULONG) y[1], (ULONG) y[2], (ULONG) y[3]);
+            got = TRUE;
+        }
+    }
+    if(!got)
+        Printf("No offer (%ld IP frame(s) received).\n", frames);
+}
+
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
@@ -195,7 +308,7 @@ int main(void)
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -248,6 +361,8 @@ int main(void)
                 }
                 if(!args[4])
                     show_link(io);
+                if(args[7] && rc == RETURN_OK)
+                    dhcp_test(io, args[6] ? *(LONG *) args[6] : 10);
                 if(args[5] && rc == RETURN_OK)
                     listen(io, port, args[6] ? *(LONG *) args[6] : 0);
                 CloseDevice((struct IORequest *) io);

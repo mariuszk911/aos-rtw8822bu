@@ -506,6 +506,8 @@ void rtw_dev_event(struct RtwUnit *u, ULONG events)
     Permit();
 }
 
+static void cmd_write(struct RtwUnit *u, struct IOSana2Req *io);
+
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
 {
     BOOL reply = TRUE;
@@ -542,7 +544,7 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
         case CMD_WRITE:
         case S2_MULTICAST:
         case S2_BROADCAST:
-            set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_DISCONNECTED);
+            cmd_write(u, io);
             break;
 
         case CMD_FLUSH:
@@ -578,7 +580,7 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
             else
                 CopyMem(io->ios2_SrcAddr, u->ru_CurAddr, 6);
             if(u->ru_ChipUp)
-                rtw_sta_port_init(u);
+                rtw_sta_set_addr(u);
             u->ru_Configured = TRUE;
             u->ru_Online = TRUE;
             rtw_dev_event(u, S2EVENT_ONLINE);
@@ -797,4 +799,85 @@ void rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len)
 
     if(!taken)
         u->ru_Stats.UnknownTypesReceived++;
+}
+
+/* ------------------------------------------------------------------ */
+/* Transmit                                                            */
+
+/* CMD_WRITE / S2_BROADCAST / S2_MULTICAST: the payload is copied straight
+   into the USB buffer behind the 802.11 (+ SNAP) header (tx.c). */
+static void cmd_write(struct RtwUnit *u, struct IOSana2Req *io)
+{
+    static const UBYTE bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    struct RtwBufMan *bm = io->ios2_BufferManagement;
+    ULONG len = io->ios2_DataLength, plen;
+    UBYTE da[6];
+    UWORD type;
+
+    if(!bm || !bm->bm_CopyFromBuf)
+    {
+        set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
+        return;
+    }
+    if(!u->ru_Online)
+    {
+        set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        return;
+    }
+    if(!u->ru_Associated)
+    {
+        set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_DISCONNECTED);
+        return;
+    }
+
+    if(io->ios2_Req.io_Flags & SANA2IOF_RAW)
+    {
+        /* a whole Ethernet frame: copy it so that an Ethernet II payload
+           already sits where tx.c wants it, then take DA/type from it */
+        UBYTE *base = rtw_tx_data_buf(u, ETH_MTU + 1) - ETH_HLEN;
+
+        if(len < ETH_HLEN || len > ETH_MTU + ETH_HLEN)
+        {
+            set_err(io, S2ERR_MTU_EXCEEDED, S2WERR_GENERIC_ERROR);
+            return;
+        }
+        if(!call_copy(bm->bm_CopyFromBuf, base, io->ios2_Data, len))
+        {
+            set_err(io, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+            return;
+        }
+        CopyMem(base, da, 6);
+        type = ((UWORD) base[12] << 8) | base[13];
+        plen = len - ETH_HLEN;
+        if(type <= ETH_MTU)                   /* 802.3: no SNAP, move down */
+            memmove(rtw_tx_data_buf(u, type), base + ETH_HLEN, plen);
+    } else {
+        if(len > ETH_MTU)
+        {
+            set_err(io, S2ERR_MTU_EXCEEDED, S2WERR_GENERIC_ERROR);
+            return;
+        }
+        type = io->ios2_PacketType;
+        if(io->ios2_Req.io_Command == S2_BROADCAST)
+            CopyMem((APTR) bcast, da, 6);
+        else
+            CopyMem(io->ios2_DstAddr, da, 6);
+        if(io->ios2_Req.io_Command == S2_MULTICAST && !(da[0] & 1))
+        {
+            set_err(io, S2ERR_BAD_ADDRESS, S2WERR_BAD_MULTICAST);
+            return;
+        }
+        if(!call_copy(bm->bm_CopyFromBuf, rtw_tx_data_buf(u, type), io->ios2_Data, len))
+        {
+            set_err(io, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+            return;
+        }
+        plen = len;
+    }
+
+    if(rtw_tx_data(u, da, type, plen))
+    {
+        set_err(io, S2ERR_TX_FAILURE, S2WERR_GENERIC_ERROR);
+        rtw_dev_event(u, S2EVENT_ERROR | S2EVENT_TX);
+    }
 }

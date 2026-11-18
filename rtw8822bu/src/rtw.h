@@ -73,8 +73,9 @@ struct RtwNet
 struct RtwTxInfo
 {
     UBYTE qsel, macid, rate_id, rate, sec_type;
-    BOOL  use_rate, en_hwseq, bmc;
+    BOOL  use_rate, en_hwseq, bmc, report;
     UWORD seq;
+    UBYTE sn;                       /* SW_DEFINE, echoed in the TX report */
 };
 
 /* station join state */
@@ -180,6 +181,11 @@ struct RtwUnit
     UWORD              ru_JoinStatus;   /* last 802.11 status / reason code */
     UWORD              ru_Aid;
     ULONG              ru_RaMask;       /* rates both sides support (RA mask bits) */
+    UBYTE              ru_RateId;       /* RA rate ID sent to the firmware */
+    UWORD              ru_BcnSeen;      /* our AP's beacons since the last watchdog tick */
+    UWORD              ru_BcnMiss;      /* watchdog ticks in a row without one */
+    UBYTE              ru_TxSn;         /* last TX report sequence number */
+    ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
 
@@ -252,12 +258,19 @@ void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
 /* tx.c */
 LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len);
 LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len);
+#define ETH_DATA_MAX 1500
+UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type);
+ULONG rtw_tx_data_max(void);
+LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen);
 
 /* station.c */
 void rtw_sta_port_init(struct RtwUnit *u);
+void rtw_sta_set_addr(struct RtwUnit *u);
 LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid);
 void rtw_sta_leave(struct RtwUnit *u, BOOL send_deauth);
 void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
+void rtw_sta_watchdog(struct RtwUnit *u);
+#define RTW_WATCHDOG_SECS 2
 #define RTW_ENOENT   -2   /* network not found */
 #define RTW_EAUTH    -13  /* authentication / association refused */
 #define RTW_ETIMEOUT -110

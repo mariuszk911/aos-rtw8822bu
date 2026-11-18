@@ -57,7 +57,15 @@ static void data_filter(struct RtwUnit *u, BOOL pass)
     rtw_write16(u, REG_RXFLTMAP2, pass ? WLAN_RX_FILTER2 : 0);
 }
 
-/* rtw_ops_add_interface() for a station on port 0 */
+/* Our address changed (S2_CONFIGINTERFACE): only the MAC ID register,
+   the link state must stay as it is. */
+void rtw_sta_set_addr(struct RtwUnit *u)
+{
+    write_addr(u, PORT0_MACID, u->ru_CurAddr);
+}
+
+/* rtw_ops_add_interface() for a station on port 0 (chip start only:
+   it resets the network type to "no link") */
 void rtw_sta_port_init(struct RtwUnit *u)
 {
     data_filter(u, u->ru_Associated);
@@ -193,6 +201,8 @@ void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
             break;
 
         case 0x8:                                      /* beacon */
+            if(u->ru_Associated)
+                u->ru_BcnSeen++;
             if(u->ru_Associated && dbm > -128)
             {
                 /* running average for S2_GETSIGNALQUALITY */
@@ -259,6 +269,7 @@ static void send_ra_info(struct RtwUnit *u)
         mask &= RA_MASK_OFDM_RATES | RA_MASK_CCK_IN_BG;
         rate_id = RTW_RATEID_BG;
     }
+    u->ru_RateId = rate_id;
     rtw_h2c_mailbox(u, H2C_CMD_RA_INFO | (0UL << 8) /* macid */ | (rate_id << 16) |
                        (1UL << 21) /* init RA level */ | BIT(30) /* disable PT */,
                     mask);
@@ -298,8 +309,16 @@ static void connected(struct RtwUnit *u)
     send_ra_info(u);
     rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | BIT(8) | (0UL << 16), 0);
 
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                   "Port 0: MACID %08lx%04lx BSSID %08lx%04lx CR %08lx RCR %08lx AID %04lx",
+                   rtw_read32(u, PORT0_MACID), (ULONG) rtw_read16(u, PORT0_MACID + 4),
+                   rtw_read32(u, PORT0_BSSID), (ULONG) rtw_read16(u, PORT0_BSSID + 4),
+                   rtw_read32(u, PORT0_NETTYPE), rtw_read32(u, REG_RCR),
+                   (ULONG) rtw_read16(u, PORT0_AID));
     rtw_rx_reset_seq(u);
     u->ru_RxDataSeen = 0;
+    u->ru_BcnSeen = 0;
+    u->ru_BcnMiss = 0;
     u->ru_JoinState = STA_IDLE;
     u->ru_Associated = TRUE;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
@@ -335,6 +354,24 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Left '%s'.", (STRPTR) u->ru_CurNet.ssid);
         rtw_dev_event(u, S2EVENT_DISCONNECT);
     }
+}
+
+/* Every RTW_WATCHDOG_SECS from the unit task (rtw_watch_dog_work):
+   beacon loss (rtw_sw_beacon_loss_check) for now. */
+#define BEACON_LOSS_TICKS 3
+void rtw_sta_watchdog(struct RtwUnit *u)
+{
+    if(!u->ru_Associated || u->ru_Scanning)
+        return;
+    if(u->ru_BcnSeen)
+        u->ru_BcnMiss = 0;
+    else if(++u->ru_BcnMiss >= BEACON_LOSS_TICKS)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "No beacon from '%s' for %ld s, link lost.",
+                       (STRPTR) u->ru_CurNet.ssid, (ULONG) (BEACON_LOSS_TICKS * RTW_WATCHDOG_SECS));
+        rtw_sta_leave(u, FALSE);
+    }
+    u->ru_BcnSeen = 0;
 }
 
 /* Join an open network by SSID (and optionally BSSID). Uses the last scan
