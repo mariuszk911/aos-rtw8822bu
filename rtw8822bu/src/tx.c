@@ -127,6 +127,19 @@ static void tx_finish(struct RtwUnit *u, struct RtwTxSlot *ts)
                            rtw_read32(u, REG_FIFOPAGE_INFO_1), rtw_read32(u, REG_FIFOPAGE_INFO_2),
                            rtw_read32(u, REG_FIFOPAGE_INFO_3), rtw_read32(u, REG_FIFOPAGE_INFO_4),
                            rtw_read32(u, REG_FIFOPAGE_INFO_5), rtw_read32(u, REG_TXPKT_EMPTY));
+        if(u->ru_TxErrs == 1)           /* the transfers before it: length, descriptor words 0/1 (little endian) */
+        {
+            UWORD k;
+
+            for(k = 0; k < 6 && k < u->ru_TxHistN; k++)
+            {
+                UWORD h = (u->ru_TxHistN - 1 - k) & 7;
+
+                psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "TX -%ld: len %ld (mod512 %ld) w0 %08lx w1 %08lx",
+                               (ULONG) k, u->ru_TxHistLen[h], u->ru_TxHistLen[h] & 511,
+                               u->ru_TxHistW0[h], u->ru_TxHistW1[h]);
+            }
+        }
     }
 }
 
@@ -205,6 +218,13 @@ static void tx_submit_slot(struct RtwUnit *u, struct RtwTxSlot *ts)
         tx_set_agg(ts->ts_Buf, (UBYTE) ts->ts_Num);
     u->ru_TxCur = NULL;
     u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
+    {
+        UWORD h = u->ru_TxHistN++ & 7;
+
+        u->ru_TxHistLen[h] = ts->ts_Len;
+        u->ru_TxHistW0[h] = *(ULONG *) ts->ts_Buf;
+        u->ru_TxHistW1[h] = *(ULONG *) (ts->ts_Buf + 4);
+    }
     ts->ts_Pending = TRUE;
     s0 = rtw_eclock(u);
     psdSendPipe(ts->ts_Pipe, ts->ts_Buf, ts->ts_Len);
@@ -387,7 +407,7 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     ti.sec_type = enc ? 3 : 0;            /* 3 = AES (rtw_tx_pkt_info_update_sec) */
     /* with a block-ack session the MAC aggregates and handles the BA window
        and BAR itself (rtw_tx_data_pkt_info_update, IEEE80211_TX_CTL_AMPDU) */
-    if(u->ru_BaState == BA_ON)
+    if(RTW_TX_AMPDU && u->ru_BaState == BA_ON)
     {
         ti.ampdu_en = TRUE;
         ti.ampdu_factor = u->ru_AmpduFactor;

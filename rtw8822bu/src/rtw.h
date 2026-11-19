@@ -137,6 +137,11 @@ struct RtwFifo
    pipe on the data endpoint (bulk OUT transfers of one endpoint finish in
    the order they were sent). */
 #define RTW_TX_SLOTS 4
+/* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
+   (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
+#define RTW_TX_ASYNC 0
+/* 1 = A-MPDU (AGG_EN) for data frames once the block-ack session is up */
+#define RTW_TX_AMPDU 1
 struct RtwTxSlot
 {
     struct PsdPipe *ts_Pipe;
@@ -176,6 +181,7 @@ struct RtwUnit
     UBYTE              ru_NumOut;
     UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes, management frames (synchronous) */
     struct RtwTxSlot   ru_TxSlot[RTW_TX_SLOTS];
+    ULONG              ru_TxHistLen[8], ru_TxHistW0[8], ru_TxHistW1[8], ru_TxHistN;  /* last transfers, for the stall dump */
     UWORD              ru_TxHead;   /* next slot to fill */
     struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
     ULONG              ru_TxAsync, ru_TxWaits, ru_TxErrs; /* sent, had to wait for a slot, failed */
@@ -531,7 +537,7 @@ void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 #endif
 /* TX rates MCS 0-7 only: two-stream TX does not work on this card. */
 #ifndef RTW_TX_1SS
-#define RTW_TX_1SS 1
+#define RTW_TX_1SS 0
 #endif
 #ifndef RTW_TASK_PRI
 #define RTW_TASK_PRI 5

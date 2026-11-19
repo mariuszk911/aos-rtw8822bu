@@ -143,8 +143,9 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
                 t_dig = t;
                 rtw_dig_scan_track(u);
             }
-            if(!rtw_rx_poll(u))
-                psdDelayMS(2);
+            rtw_rx_poll(u);
+            psdDelayMS(2);              /* always sleep: with frames flowing the loop used to spin
+                                           at priority 5 and starve the system for the whole sweep */
         }
         rtw_dig_scan_next(u);
     }

@@ -200,9 +200,9 @@ static BOOL rtw8822b_set_channel_rf(struct RtwUnit *u, UBYTE channel, UBYTE bw)
        before the next register writes it did not happen in 30 switches.
        Should it still happen, rewriting RF18 does not help; toggling
        RF_XTALX2 bit 19 again does. */
-    for(tries = 0; tries < 3; tries++)
+    for(tries = 0; tries < 10; tries++)
     {
-        psdDelayMS(1);
+        psdDelayMS(2);
         if(rtw_read_rf(u, RF_PATH_A, RF_SYN_STAT, RF_SYN_OK))
             break;
         u->ru_SynthRetries++;
@@ -210,7 +210,7 @@ static BOOL rtw8822b_set_channel_rf(struct RtwUnit *u, UBYTE channel, UBYTE bw)
         psdDelayMS(1);
         rtw_write_rf(u, RF_PATH_A, RF_XTALX2, BIT(19), 1);
     }
-    if(tries == 3 && !rtw_read_rf(u, RF_PATH_A, RF_SYN_STAT, RF_SYN_OK))
+    if(tries == 10 && !rtw_read_rf(u, RF_PATH_A, RF_SYN_STAT, RF_SYN_OK))
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
                        "Channel %ld: RF synthesizer did not start.", (ULONG) channel);
     return TRUE;

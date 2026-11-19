@@ -165,7 +165,7 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
         {
             UWORD i = 0, ep = u->ru_NumOut > 2 ? 2 : 0;
 
-            for(; u->ru_NumOut && i < RTW_TX_SLOTS; i++)
+            for(; RTW_TX_ASYNC && u->ru_NumOut && i < RTW_TX_SLOTS; i++)
             {
                 struct RtwTxSlot *ts = &u->ru_TxSlot[i];
 
