@@ -556,7 +556,24 @@ static BOOL rtw_rx_parse(struct RtwUnit *u, UBYTE *buf, ULONG len, ULONG *tail)
             }
             u->ru_RxFrames++;
             if(pkt_len < 24)
+            {
+                const UBYTE *p = d + offset;
+                ULONG q[6], k;
+
                 u->ru_RxCls[6]++;
+                if(u->ru_ShortLogged < 8 && u->ru_Stats.PacketsSent > 300)   /* those that come with our traffic */
+                {
+                    u->ru_ShortLogged++;
+                    for(k = 0; k < 6; k++)      /* first 24 bytes, zero padded */
+                        q[k] = (k * 4 + 0 < pkt_len ? (ULONG) p[k * 4] << 24 : 0) |
+                               (k * 4 + 1 < pkt_len ? (ULONG) p[k * 4 + 1] << 16 : 0) |
+                               (k * 4 + 2 < pkt_len ? (ULONG) p[k * 4 + 2] << 8 : 0) |
+                               (k * 4 + 3 < pkt_len ? (ULONG) p[k * 4 + 3] : 0);
+                    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                                   "short RX: len %ld w0 %08lx w2 %08lx data %08lx %08lx %08lx %08lx %08lx %08lx",
+                                   pkt_len, w0, w2, q[0], q[1], q[2], q[3], q[4], q[5]);
+                }
+            }
             else
             {
                 UBYTE ftype = (d[offset] >> 2) & 3;

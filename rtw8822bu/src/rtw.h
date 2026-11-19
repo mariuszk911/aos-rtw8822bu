@@ -139,7 +139,7 @@ struct RtwFifo
 #define RTW_TX_SLOTS 4
 /* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
    (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
-#define RTW_TX_ASYNC 0
+#define RTW_TX_ASYNC 1
 /* 1 = A-MPDU (AGG_EN) for data frames once the block-ack session is up */
 #define RTW_TX_AMPDU 1
 #define RTW_SAMPLES 16
@@ -190,7 +190,7 @@ struct RtwUnit
     volatile BOOL      ru_SampStop;
     ULONG              ru_SampTotal, ru_SampIdle;
     struct RtwSamp     ru_Samp[RTW_SAMPLES];
-    UWORD              ru_DiagDumps, ru_RxDeadTicks, ru_DiagTicks;
+    UWORD              ru_DiagDumps, ru_RxDeadTicks, ru_DiagTicks, ru_ShortLogged;
     ULONG              ru_WdLastE, ru_WdPrevXfers, ru_DiagTxErrs, ru_DiagBusyX;
     UWORD              ru_TxHead;   /* next slot to fill */
     struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
