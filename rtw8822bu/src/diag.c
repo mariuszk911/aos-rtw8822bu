@@ -72,6 +72,34 @@ AROS_UFH0(void, rtwSamplerTask)
                 name = "(idle)";
                 u->ru_SampIdle++;
             }
+            else if(!strncmp(name, "brcm-xhci.device task", 21))
+            {
+                /* saved context of the preempted xhci task: 15 registers, then SR and PC */
+                struct Task *t = (struct Task *) n;
+                UBYTE *sp = (UBYTE *) t->tc_SPReg;
+
+                if(sp >= (UBYTE *) t->tc_SPLower && sp + 120 <= (UBYTE *) t->tc_SPUpper && !((ULONG) sp & 1))
+                {
+                    ULONG pc = *(ULONG *) (sp + 62), key = pc >> 4, k;
+
+                    CopyMem(sp, u->ru_PcSnap, sizeof(u->ru_PcSnap));
+                    u->ru_PcTotal++;
+                    for(k = 0; k < RTW_PCS; k++)
+                    {
+                        if(u->ru_Pc[k].n && u->ru_Pc[k].key == key)
+                        {
+                            u->ru_Pc[k].n++;
+                            break;
+                        }
+                        if(!u->ru_Pc[k].n)
+                        {
+                            u->ru_Pc[k].key = key;
+                            u->ru_Pc[k].n = 1;
+                            break;
+                        }
+                    }
+                }
+            }
             u->ru_SampTotal++;
             for(i = 0; i < RTW_SAMPLES; i++)
             {
@@ -122,6 +150,8 @@ void rtw_diag_start(struct RtwUnit *u)
         return;
     }
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
+    memset(u->ru_Pc, 0, sizeof(u->ru_Pc));
+    u->ru_PcTotal = 0;
     u->ru_DiagDumps = 0;
     u->ru_DiagTicks = 0;
     u->ru_DiagBusyX = u->ru_RxXfers;
@@ -168,6 +198,8 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     struct Library *dos;
     struct DateStamp ds;
     struct RtwSamp samp[RTW_SAMPLES];
+    struct RtwPcSamp pcs[RTW_PCS];
+    ULONG snap[24], pctotal;
     ULONG total, i;
     BPTR fh;
 
@@ -179,6 +211,11 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     /* take the histogram and start the next interval */
     Forbid();
     CopyMem(u->ru_Samp, samp, sizeof(samp));
+    CopyMem(u->ru_Pc, pcs, sizeof(pcs));
+    CopyMem(u->ru_PcSnap, snap, sizeof(snap));
+    pctotal = u->ru_PcTotal;
+    memset(u->ru_Pc, 0, sizeof(u->ru_Pc));
+    u->ru_PcTotal = 0;
     total = u->ru_SampTotal;
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     u->ru_SampTotal = 0;
@@ -209,6 +246,26 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
             if(samp[i].n)
                 put(fh, u, "  %3ld pct  pri %3ld  %s\n", total ? samp[i].n * 100 / total : 0,
                     (ULONG) (LONG) samp[i].pri, (ULONG) samp[i].name);
+        if(pctotal)
+        {
+            put(fh, u, "xhci task PC samples: %ld (16-byte buckets, top 8)\n", pctotal);
+            for(i = 0; i < 8; i++)
+            {
+                ULONG best = 0, bi = 0, k;
+
+                for(k = 0; k < RTW_PCS; k++)
+                    if(pcs[k].n > best)
+                    {
+                        best = pcs[k].n;
+                        bi = k;
+                    }
+                if(!best)
+                    break;
+                put(fh, u, "  %08lx  %ld\n", pcs[bi].key << 4, best);
+                pcs[bi].n = 0;
+            }
+            put(fh, u, "xhci stack %08lx %08lx %08lx %08lx %08lx %08lx\n", snap[0], snap[14], snap[15], snap[16], snap[17], snap[18]);
+        }
         CRUMB(8);
         if(u->ru_ChipUp && !u->ru_RegErrors)
             put(fh, u, "regs: CR %08lx TXDMA_STATUS %08lx FIFOPAGE %08lx %08lx %08lx %08lx %08lx "

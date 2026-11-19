@@ -144,6 +144,8 @@ struct RtwFifo
 #define RTW_TX_AMPDU 1
 #define RTW_SAMPLES 16
 struct RtwSamp { char name[28]; BYTE pri; ULONG n; };
+#define RTW_PCS 24
+struct RtwPcSamp { ULONG key; ULONG n; };
 
 struct RtwTxSlot
 {
@@ -190,6 +192,8 @@ struct RtwUnit
     volatile BOOL      ru_SampStop;
     ULONG              ru_SampTotal, ru_SampIdle;
     struct RtwSamp     ru_Samp[RTW_SAMPLES];
+    struct RtwPcSamp   ru_Pc[RTW_PCS];       /* where the xhci task was when the sampler came in */
+    ULONG              ru_PcSnap[24], ru_PcTotal;
     UWORD              ru_DiagDumps, ru_RxDeadTicks, ru_DiagTicks, ru_ShortLogged;
     ULONG              ru_WdLastE, ru_WdPrevXfers, ru_DiagTxErrs, ru_DiagBusyX;
     UWORD              ru_TxHead;   /* next slot to fill */
