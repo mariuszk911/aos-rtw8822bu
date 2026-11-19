@@ -182,5 +182,5 @@ void rtw_core_start_cfg(struct RtwUnit *u)
        what Linux rtw88 writes (checked in a usbmon capture) */
     rtw_write16(u, RTW_SEC_CONFIG, rtw_read16(u, RTW_SEC_CONFIG) | 0x00cf);
     /* scanning value from the trace: CBSSID_BCN off so beacons of all BSSes pass */
-    rtw_write32(u, REG_RCR, 0xf410400e);
+    rtw_write32(u, REG_RCR, RTW_RX_MULTICAST ? 0xf410400e : (0xf410400e & ~BIT(2)));   /* BIT(2) = AM */
 }

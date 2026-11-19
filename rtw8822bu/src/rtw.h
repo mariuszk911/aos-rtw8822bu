@@ -139,7 +139,7 @@ struct RtwFifo
 #define RTW_TX_SLOTS 4
 /* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
    (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
-#define RTW_TX_ASYNC 1
+#define RTW_TX_ASYNC 0
 /* What the host gets from the chip. This is a client for ONE network and ONE
    stack: no routing, no monitor mode, so everything else is dropped in
    hardware. Every frame passed costs a USB transfer (~330 us in xHCI here).
