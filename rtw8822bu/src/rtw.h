@@ -142,6 +142,9 @@ struct RtwFifo
 #define RTW_TX_ASYNC 0
 /* 1 = A-MPDU (AGG_EN) for data frames once the block-ack session is up */
 #define RTW_TX_AMPDU 1
+#define RTW_SAMPLES 16
+struct RtwSamp { char name[28]; BYTE pri; ULONG n; };
+
 struct RtwTxSlot
 {
     struct PsdPipe *ts_Pipe;
@@ -182,6 +185,13 @@ struct RtwUnit
     UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes, management frames (synchronous) */
     struct RtwTxSlot   ru_TxSlot[RTW_TX_SLOTS];
     ULONG              ru_TxHistLen[8], ru_TxHistW0[8], ru_TxHistW1[8], ru_TxHistN;  /* last transfers, for the stall dump */
+    /* diag.c: CPU sampler and stall dump */
+    struct Task       *ru_SampTask;
+    volatile BOOL      ru_SampStop;
+    ULONG              ru_SampTotal;
+    struct RtwSamp     ru_Samp[RTW_SAMPLES];
+    UWORD              ru_DiagDumps, ru_RxDeadTicks, ru_DiagTicks;
+    ULONG              ru_WdLastE, ru_WdPrevXfers, ru_DiagTxErrs;
     UWORD              ru_TxHead;   /* next slot to fill */
     struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
     ULONG              ru_TxAsync, ru_TxWaits, ru_TxErrs; /* sent, had to wait for a slot, failed */
@@ -573,6 +583,11 @@ void rtw_read_hw_feature(struct RtwUnit *u);
 /* probe.c */
 BOOL rtw_probe_chip(struct RtwUnit *u);
 void rtw_log_hex(struct RtwUnit *u, const char *title, const UBYTE *data, ULONG offset, ULONG len);
+
+void rtw_diag_start(struct RtwUnit *u);
+void rtw_diag_stop(struct RtwUnit *u);
+void rtw_diag_dump(struct RtwUnit *u, const char *why);
+void rtw_diag_tick(struct RtwUnit *u);
 
 extern const char rtw_libname[];
 

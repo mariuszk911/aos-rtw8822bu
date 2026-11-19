@@ -329,6 +329,8 @@ AROS_UFH0(void, rtwUnitTask)
             /* settings; the built-in manager connects from the loop below */
             rtw_cfg_load(u, TRUE);
 
+            rtw_diag_start(u);
+
             /* watchdog tick (rtw88 runs its watchdog every 2 s) */
             struct MsgPort *tport = CreateMsgPort();
             struct timerequest *tr = tport ? (struct timerequest *) CreateIORequest(tport, sizeof(*tr)) : NULL;
@@ -430,6 +432,7 @@ AROS_UFH0(void, rtwUnitTask)
             if(tport)
                 DeleteMsgPort(tport);
 
+            rtw_diag_stop(u);
             if(u->ru_ChipUp && u->ru_Associated)
                 rtw_sta_leave(u, TRUE);
             rtw_tx_stop(u);

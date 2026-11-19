@@ -1,0 +1,229 @@
+/*
+ * Stall diagnostics that survive a reset: a CPU sampler and a dump to
+ * WORK:rtw_stall.txt.
+ *
+ * The sampler is a task at priority 31 that wakes every 10 ms and notes
+ * which task is first on the ready list, i.e. who was using the CPU when
+ * it got in. The histogram answers "what keeps the machine busy" when the
+ * Amiga lags (bridge gone, logs in RAM lost at the next reset).
+ *
+ * The dump is written by the unit task when
+ *   - a bulk OUT transfer failed (first time and then every watchdog tick),
+ *   - no bulk IN transfer completed for 3 watchdog ticks while associated,
+ *   - the watchdog tick came more than 3.5 s after the previous one
+ *     (the unit task was starved or blocked),
+ * at most RTW_DIAG_MAX_DUMPS times per class load.
+ */
+#include "common.h"
+#include "rtw.h"
+#include "reg.h"
+
+#include <dos/dos.h>
+#include <proto/dos.h>
+#include <devices/timer.h>
+#include <proto/timer.h>
+#include <exec/execbase.h>
+
+#define ps u->ru_PsdBase
+
+#define RTW_DIAG_FILE       "WORK:rtw_stall.txt"
+#define RTW_DIAG_MAX_DUMPS  15
+#define SAMPLE_US           10000
+
+extern struct ExecBase *SysBase;
+
+AROS_UFH0(void, rtwSamplerTask)
+{
+    AROS_USERFUNC_INIT
+
+    struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
+    struct MsgPort *port = CreateMsgPort();
+    struct timerequest *tr = port ? (struct timerequest *) CreateIORequest(port, sizeof(*tr)) : NULL;
+
+    if(tr && !OpenDevice("timer.device", UNIT_MICROHZ, (struct IORequest *) tr, 0))
+    {
+        while(!u->ru_SampStop)
+        {
+            struct Node *n;
+            const char *name = NULL;
+            BYTE pri = 0;
+            UWORD i;
+
+            tr->tr_node.io_Command = TR_ADDREQUEST;
+            tr->tr_time.tv_secs = 0;
+            tr->tr_time.tv_micro = SAMPLE_US;
+            DoIO((struct IORequest *) tr);
+
+            Disable();
+            n = SysBase->TaskReady.lh_Head;
+            if(n->ln_Succ)
+            {
+                name = n->ln_Name;
+                pri = n->ln_Pri;
+            }
+            Enable();
+
+            if(!name)
+                name = "(idle)";
+            u->ru_SampTotal++;
+            for(i = 0; i < RTW_SAMPLES; i++)
+            {
+                struct RtwSamp *s = &u->ru_Samp[i];
+
+                if(s->n && s->pri == pri && !strncmp(s->name, name, sizeof(s->name) - 1))
+                {
+                    s->n++;
+                    break;
+                }
+                if(!s->n)
+                {
+                    strncpy(s->name, name, sizeof(s->name) - 1);
+                    s->name[sizeof(s->name) - 1] = 0;
+                    s->pri = pri;
+                    s->n = 1;
+                    break;
+                }
+            }
+        }
+        CloseDevice((struct IORequest *) tr);
+    }
+    if(tr)
+        DeleteIORequest((struct IORequest *) tr);
+    if(port)
+        DeleteMsgPort(port);
+
+    Forbid();
+    u->ru_SampTask = NULL;
+    /* exit in Forbid() so the stopper can't free us too early */
+
+    AROS_USERFUNC_EXIT
+}
+
+void rtw_diag_start(struct RtwUnit *u)
+{
+    u->ru_SampStop = FALSE;
+    u->ru_SampTotal = 0;
+    memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
+    u->ru_DiagDumps = 0;
+    u->ru_DiagTicks = 0;
+    u->ru_RxDeadTicks = 0;
+    u->ru_WdLastE = 0;
+    u->ru_WdPrevXfers = u->ru_RxXfers;
+    Forbid();
+    u->ru_SampTask = (struct Task *) 1;      /* running until it clears this */
+    Permit();
+    {
+        struct Task *t = psdSpawnSubTask("rtw8822bu sampler", rtwSamplerTask, u);
+
+        if(t)
+            SetTaskPri(t, 31);          /* above everything it should observe */
+        else
+            u->ru_SampTask = NULL;
+    }
+}
+
+void rtw_diag_stop(struct RtwUnit *u)
+{
+    UWORD guard = 0;
+
+    u->ru_SampStop = TRUE;
+    while(u->ru_SampTask && guard++ < 100)      /* up to ~2 s */
+        Delay(1);
+}
+
+static void put(BPTR fh, struct RtwUnit *u, const char *fmt, ...)
+{
+    char buf[220];
+    ULONG len;
+
+    psdSafeRawDoFmt(buf, sizeof(buf), (STRPTR) fmt, *(((ULONG *) &fmt) + 1), *(((ULONG *) &fmt) + 2),
+                    *(((ULONG *) &fmt) + 3), *(((ULONG *) &fmt) + 4), *(((ULONG *) &fmt) + 5),
+                    *(((ULONG *) &fmt) + 6), *(((ULONG *) &fmt) + 7), *(((ULONG *) &fmt) + 8));
+    len = strlen(buf);
+    Write(fh, buf, len);
+}
+
+void rtw_diag_dump(struct RtwUnit *u, const char *why)
+{
+    struct Library *DOSBase;
+    struct DateStamp ds;
+    struct RtwSamp samp[RTW_SAMPLES];
+    ULONG total, i;
+    BPTR fh;
+
+    if(u->ru_DiagDumps >= RTW_DIAG_MAX_DUMPS)
+        return;
+    u->ru_DiagDumps++;
+
+    /* take the histogram and start the next interval */
+    Forbid();
+    CopyMem(u->ru_Samp, samp, sizeof(samp));
+    total = u->ru_SampTotal;
+    memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
+    u->ru_SampTotal = 0;
+    Permit();
+
+    if(!(DOSBase = OpenLibrary("dos.library", 39)))
+        return;
+    if((fh = Open((STRPTR) RTW_DIAG_FILE, MODE_READWRITE)))
+    {
+        Seek(fh, 0, OFFSET_END);
+        DateStamp(&ds);
+        put(fh, u, "---- %s (dump %ld, time %ld:%02ld)\n", (ULONG) why, (ULONG) u->ru_DiagDumps,
+            (ULONG) (ds.ds_Minute / 60), (ULONG) (ds.ds_Minute % 60) * 100 / 100);
+        put(fh, u, "class: rx xfers %ld empty %ld frames %ld | tx submits %ld async %ld errors %ld | "
+                   "associated %ld ba %ld\n",
+            u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxFrames, u->ru_TxSubmits, u->ru_TxAsync,
+            u->ru_TxErrs, (ULONG) u->ru_Associated, (ULONG) u->ru_BaState);
+        put(fh, u, "cpu samples (every 10 ms, first task on the ready list): %ld\n", total);
+        for(i = 0; i < RTW_SAMPLES; i++)
+            if(samp[i].n)
+                put(fh, u, "  %3ld%%  pri %3ld  %s\n", total ? samp[i].n * 100 / total : 0,
+                    (ULONG) (LONG) samp[i].pri, (ULONG) samp[i].name);
+        if(u->ru_ChipUp && !u->ru_RegErrors)
+            put(fh, u, "regs: CR %08lx TXDMA_STATUS %08lx FIFOPAGE %08lx %08lx %08lx %08lx %08lx "
+                       "TXPKT_EMPTY %08lx RCR %08lx\n",
+                rtw_read32(u, 0x100), rtw_read32(u, REG_TXDMA_STATUS),
+                rtw_read32(u, REG_FIFOPAGE_INFO_1), rtw_read32(u, REG_FIFOPAGE_INFO_2),
+                rtw_read32(u, REG_FIFOPAGE_INFO_3), rtw_read32(u, REG_FIFOPAGE_INFO_4),
+                rtw_read32(u, REG_FIFOPAGE_INFO_5), rtw_read32(u, REG_TXPKT_EMPTY),
+                rtw_read32(u, REG_RCR));
+        for(i = 0; i < 4 && i < u->ru_TxHistN; i++)
+        {
+            UWORD h = (u->ru_TxHistN - 1 - i) & 7;
+
+            put(fh, u, "tx -%ld: len %ld w0 %08lx w1 %08lx\n", i, u->ru_TxHistLen[h],
+                u->ru_TxHistW0[h], u->ru_TxHistW1[h]);
+        }
+        Close(fh);
+    }
+    CloseLibrary(DOSBase);
+}
+
+/* from the watchdog tick: what makes a dump necessary */
+void rtw_diag_tick(struct RtwUnit *u)
+{
+    ULONG now = rtw_eclock(u);
+
+    if(u->ru_WdLastE && u->ru_EFreq &&
+       (now - u->ru_WdLastE) > u->ru_EFreq * 7 / 2)         /* > 3.5 s between 2 s ticks */
+        rtw_diag_dump(u, "watchdog tick late: the unit task was starved or blocked");
+    u->ru_WdLastE = now;
+    if(++u->ru_DiagTicks == 15)         /* a healthy reference for the histograms of a stall */
+        rtw_diag_dump(u, "baseline 30 s after start");
+
+    if(u->ru_Associated && u->ru_RxXfers == u->ru_WdPrevXfers)
+    {
+        if(++u->ru_RxDeadTicks == 3)
+            rtw_diag_dump(u, "no bulk IN transfer for 3 watchdog ticks while associated");
+    } else {
+        u->ru_RxDeadTicks = 0;
+    }
+    u->ru_WdPrevXfers = u->ru_RxXfers;
+
+    if(u->ru_TxErrs && u->ru_TxErrs != u->ru_DiagTxErrs)
+    {
+        u->ru_DiagTxErrs = u->ru_TxErrs;
+        rtw_diag_dump(u, "bulk OUT failed");
+    }
+}

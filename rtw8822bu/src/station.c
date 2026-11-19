@@ -606,6 +606,7 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
 #define BEACON_LOSS_TICKS 3
 void rtw_sta_watchdog(struct RtwUnit *u)
 {
+    rtw_diag_tick(u);
     /* load check: USB transfers per tick, logged while they are high and
        a few times at start (bring-up aid) */
     {
