@@ -137,6 +137,15 @@ struct RtwFifo
    pipe on the data endpoint (bulk OUT transfers of one endpoint finish in
    the order they were sent). */
 #define RTW_TX_SLOTS 4
+/* Bulk OUT transfers queued in xhci.device at once. 1: a slot is sent only
+   when the one before it finished (the unit task still answers the
+   SANA-II request at once and builds the next frame meanwhile). With 4
+   queued the chip's bulk OUT stalled for good after 300-42,530 frames
+   under xhci.device 6.3; sync TX (one transfer at a time) never did since
+   buffers stay inside 64 KB. 6.4 rewrote 6.3's queued-transfer handling. */
+#ifndef RTW_TX_INFLIGHT
+#define RTW_TX_INFLIGHT 1
+#endif
 /* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
    (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
 #ifndef RTW_TX_ASYNC

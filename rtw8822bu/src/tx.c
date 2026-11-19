@@ -78,6 +78,35 @@ static UBYTE *tx_prepare(const struct RtwTxInfo *ti, UBYTE *buf, const UBYTE *fr
     return d;
 }
 
+static void tx_finish(struct RtwUnit *u, struct RtwTxSlot *ts);
+
+/* Keep at most `keep` slot transfers queued (other than `self`): wait for
+   the oldest ones to finish. */
+static void tx_limit_inflight(struct RtwUnit *u, struct RtwTxSlot *self, UWORD keep)
+{
+    UWORD i, n = 0;
+
+    for(i = 0; i < RTW_TX_SLOTS; i++)
+        if(&u->ru_TxSlot[i] != self && u->ru_TxSlot[i].ts_Pending)
+            n++;
+    /* slots go out in ring order: the oldest pending one follows ru_TxHead */
+    for(i = 0; n > keep && i < RTW_TX_SLOTS; i++)
+    {
+        struct RtwTxSlot *ts = &u->ru_TxSlot[(u->ru_TxHead + i) % RTW_TX_SLOTS];
+
+        if(ts != self && ts->ts_Pending)
+        {
+            ULONG w0 = rtw_eclock(u);
+
+            psdWaitPipe(ts->ts_Pipe);   /* also takes its message off the port */
+            tx_finish(u, ts);
+            u->ru_TxWaitT += rtw_eclock(u) - w0;
+            u->ru_TxWaitN++;
+            n--;
+        }
+    }
+}
+
 /* Synchronous: management frames and what has no slot. */
 LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len)
 {
@@ -96,6 +125,7 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
        rtw_eclock(u) - u->ru_TxBlockT0 < u->ru_EFreq * RTW_TX_BLOCK_SECS)
         return RTW_EBUSY;               /* the chip is not taking data: do not queue NAK timeouts */
     rtw_tx_flush(u);                    /* keep the order with data frames still waiting */
+    tx_limit_inflight(u, NULL, 0);      /* never a second transfer queued next to a slot's */
     d = tx_prepare(ti, u->ru_TxBuf, frame, len);
 
     /* the pipe sends a zero-length packet after a multiple of the
@@ -186,7 +216,9 @@ void rtw_tx_stop(struct RtwUnit *u)
 /* Up to TX_AGG_MAX frames go out in one bulk transfer (rtw_usb_tx_agg_skb,
    usb_tx_agg_desc_num = 3 for the 8822B): each starts 8-aligned, the first
    descriptor carries the count (DMA_TXAGG_NUM) and its checksum. */
+#ifndef TX_AGG_MAX
 #define TX_AGG_MAX    1               /* 3 = aggregation like rtw88; off until the TX stall in HANDOFF is understood */
+#endif
 #define TX_FRAME_MAX  1800              /* descriptor + header + SNAP + 1500 payload, with margin */
 
 static BOOL tx_slot_room(const struct RtwTxSlot *ts)
@@ -231,6 +263,7 @@ static void tx_submit_slot(struct RtwUnit *u, struct RtwTxSlot *ts)
         u->ru_TxHistW0[h] = *(ULONG *) ts->ts_Buf;
         u->ru_TxHistW1[h] = *(ULONG *) (ts->ts_Buf + 4);
     }
+    tx_limit_inflight(u, ts, RTW_TX_INFLIGHT - 1);
     ts->ts_Pending = TRUE;
     s0 = rtw_eclock(u);
     psdSendPipe(ts->ts_Pipe, ts->ts_Buf, ts->ts_Len);
