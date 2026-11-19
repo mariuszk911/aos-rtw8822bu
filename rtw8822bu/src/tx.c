@@ -120,6 +120,13 @@ static void tx_finish(struct RtwUnit *u, struct RtwTxSlot *ts)
         if(u->ru_TxErrs <= 4)
             psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Bulk OUT (async) failed: %s (%ld)",
                            psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+        if(u->ru_TxErrs == 1)           /* why does the chip stop taking data? */
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                           "TX stuck: CR %08lx TXDMA_STATUS %08lx FIFOPAGE %08lx %08lx %08lx %08lx %08lx TXPKT_EMPTY %08lx",
+                           rtw_read32(u, 0x100), rtw_read32(u, REG_TXDMA_STATUS),
+                           rtw_read32(u, REG_FIFOPAGE_INFO_1), rtw_read32(u, REG_FIFOPAGE_INFO_2),
+                           rtw_read32(u, REG_FIFOPAGE_INFO_3), rtw_read32(u, REG_FIFOPAGE_INFO_4),
+                           rtw_read32(u, REG_FIFOPAGE_INFO_5), rtw_read32(u, REG_TXPKT_EMPTY));
     }
 }
 
@@ -160,7 +167,7 @@ void rtw_tx_stop(struct RtwUnit *u)
 /* Up to TX_AGG_MAX frames go out in one bulk transfer (rtw_usb_tx_agg_skb,
    usb_tx_agg_desc_num = 3 for the 8822B): each starts 8-aligned, the first
    descriptor carries the count (DMA_TXAGG_NUM) and its checksum. */
-#define TX_AGG_MAX    3
+#define TX_AGG_MAX    1               /* 3 = aggregation like rtw88, but the chip then stops taking bulk OUT within seconds ("nak timeout"); see HANDOFF */
 #define TX_FRAME_MAX  1800              /* descriptor + header + SNAP + 1500 payload, with margin */
 
 static BOOL tx_slot_room(const struct RtwTxSlot *ts)
