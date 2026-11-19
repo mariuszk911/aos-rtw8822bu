@@ -3,7 +3,7 @@
  * and show the link. Uses S2_SETOPTIONS, S2_GETNETWORKINFO,
  * S2_GETSIGNALQUALITY; LISTEN prints received frames (S2_READORPHAN).
  *
- * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K
+ * Template: SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K,TXRATE/K/N,HTLIMIT/K/N
  *   RtwJoin MyNet            join the open network "MyNet"
  *   RtwJoin MyNet PASS xyz   join a WPA2-PSK (CCMP) network
  *   RtwJoin                  show the current link
@@ -11,6 +11,12 @@
  *   RtwJoin MyNet PASS xyz SAVE   join, then store it in the Poseidon prefs as the
  *                            start-up network (built-in manager on, PMK only)
  *   RtwJoin EXTMGR ON|OFF    set "Use External WirelessManager" in the prefs
+ *   RtwJoin TXRATE 6         send data at a fixed descriptor rate (debug):
+ *                            0-3 CCK 1/2/5.5/11, 4-11 OFDM 6..54, 12-27 MCS 0-15,
+ *                            255 = back to firmware rate adaptation
+ *   RtwJoin HTLIMIT 4 MyNet  join without parts of our HT capabilities (debug):
+ *                            1 no RX STBC, 2 no short GI, 4 MCS 0-7 only, 8 no HT,
+ *                            16 no CCK rates (OFDM only, as Linux)
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
  *   RtwJoin ARP 10.0.0.1 FROM 10.0.0.9   ARP request, waits for the (unicast) reply
@@ -681,7 +687,7 @@ static BOOL parse_ip(const char *s, UBYTE *ip)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[16] = { 0 };
+    LONG args[18] = { 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
@@ -691,7 +697,7 @@ int main(void)
     UBYTE bssid[6];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K", args, NULL)))
+    if(!(rda = ReadArgs("SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K,TXRATE/K/N,HTLIMIT/K/N", args, NULL)))
     {
         PrintFault(IoErr(), "RtwJoin");
         return RETURN_FAIL;
@@ -736,6 +742,24 @@ int main(void)
             if(!OpenDevice(devname, unit, (struct IORequest *) io, 0))
             {
                 rc = RETURN_OK;
+                if(args[16] || args[17])
+                {
+                    UWORD k = 0;
+
+                    if(args[16])
+                    {
+                        opts[k].ti_Tag = RTWINFO_TxRate; opts[k++].ti_Data = *(LONG *) args[16];
+                    }
+                    if(args[17])
+                    {
+                        opts[k].ti_Tag = RTWINFO_HtLimit; opts[k++].ti_Data = *(LONG *) args[17];
+                    }
+                    opts[k].ti_Tag = TAG_END;
+                    io->ios2_Req.io_Command = S2_SETOPTIONS;
+                    io->ios2_Data = opts;
+                    if(DoIO((struct IORequest *) io))
+                        Printf("TXRATE/HTLIMIT failed: error %ld\n", (LONG) io->ios2_Req.io_Error);
+                }
                 if(args[4] || args[0] || extmgr >= 0)
                 {
                     UWORD n = 0;

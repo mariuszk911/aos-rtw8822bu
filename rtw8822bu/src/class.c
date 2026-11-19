@@ -5,6 +5,7 @@
 
 #include "common.h"
 #include "rtw.h"
+#include "rtw8822bu.h"
 
 #include <devices/timer.h>
 
@@ -248,6 +249,7 @@ AROS_UFH0(void, rtwUnitTask)
             u->ru_AutoActive = FALSE;
             u->ru_AutoHold = FALSE;
             u->ru_CfgDirty = FALSE;
+            u->ru_TxRate = RTWTR_AUTO;
             if(u->ru_ChipUp)
             {
                 rtw_sta_port_init(u);

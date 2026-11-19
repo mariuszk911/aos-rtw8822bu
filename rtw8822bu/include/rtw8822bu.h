@@ -50,6 +50,21 @@
    0 = normal DIG */
 #define RTWINFO_FixIgi      (RTWINFO_Dummy + 8)
 
+/* ULONG: send data frames at this fixed descriptor rate (0-3 CCK 1/2/5.5/11,
+   4-11 OFDM 6..54, 12-27 HT MCS 0-15), no fallback; RTWTR_AUTO = rate
+   adaptation by the firmware (the default). Debug aid. */
+#define RTWINFO_TxRate      (RTWINFO_Dummy + 9)
+#define RTWTR_AUTO          0xff
+
+/* ULONG: leave out HT features in our next association request (debug):
+   RTWHT_NO_STBC, RTWHT_NO_SGI, RTWHT_1SS (RX MCS 0-7 only), RTWHT_OFF */
+#define RTWINFO_HtLimit     (RTWINFO_Dummy + 10)
+#define RTWHT_NO_STBC       0x01
+#define RTWHT_NO_SGI        0x02
+#define RTWHT_1SS           0x04
+#define RTWHT_OFF           0x08
+#define RTWHT_NO_CCK        0x10    /* OFDM rates only in supported rates (as Linux sends) */
+
 struct RtwRegAccess
 {
     ULONG  ra_Addr;

@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "rtw.h"
+#include "rtw8822bu.h"
 #include "reg.h"
 
 #define ps u->ru_PsdBase
@@ -184,6 +185,11 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     ti.macid = 0;
     ti.rate_id = u->ru_RateId;
     ti.rate = DESC_RATE6M;
+    if(u->ru_TxRate != RTWTR_AUTO)              /* debug: fixed rate, no fallback */
+    {
+        ti.use_rate = TRUE;
+        ti.rate = u->ru_TxRate;
+    }
     /* software sequence number in header and descriptor (w9), EN_HWSEQ
        off: what rtw88 sends for data frames in a usbmon capture. Suspected
        reason why the AP ignored our CCMP frames with the hardware counter.

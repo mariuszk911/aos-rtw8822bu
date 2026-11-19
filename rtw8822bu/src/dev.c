@@ -495,6 +495,19 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
             rtw_write32_mask(u, REG_RXIGI_B, 0x7f, u->ru_IgiFixed);
         }
     }
+    if((ti = rtw_find_tag(RTWINFO_HtLimit, tags)))
+    {
+        u->ru_HtLimit = (UBYTE) ti->ti_Data;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "HT limits for the next join: 0x%02lx",
+                       (ULONG) u->ru_HtLimit);
+    }
+    if((ti = rtw_find_tag(RTWINFO_TxRate, tags)))
+    {
+        u->ru_TxRate = ti->ti_Data > 27 ? RTWTR_AUTO : (UBYTE) ti->ti_Data;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "TX data rate: %s %ld",
+                       u->ru_TxRate == RTWTR_AUTO ? (STRPTR) "auto" : (STRPTR) "fixed desc rate",
+                       (ULONG) u->ru_TxRate);
+    }
     if((ti = rtw_find_tag(RTWINFO_DoIqk, tags)) && ti->ti_Data && u->ru_ChipUp)
         rtw_do_iqk(u);
     if((ti = rtw_find_tag(RTWINFO_PhyMonitor, tags)) && u->ru_ChipUp)

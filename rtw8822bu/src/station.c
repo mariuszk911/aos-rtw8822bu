@@ -10,6 +10,7 @@
 
 #include "common.h"
 #include "rtw.h"
+#include "rtw8822bu.h"
 #include "reg.h"
 
 #include <proto/dos.h>
@@ -145,13 +146,18 @@ static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
     UWORD cap = 0x000c | HT_CAP_SGI_20 | 0x0100;
     ULONG n = 0;
 
+    if(u->ru_HtLimit & RTWHT_NO_SGI)
+        cap &= ~HT_CAP_SGI_20;
+    if(u->ru_HtLimit & RTWHT_NO_STBC)
+        cap &= ~0x0300;
+
     f[n++] = WLAN_EID_HT_CAP;
     f[n++] = 26;
     f[n++] = cap; f[n++] = cap >> 8;
     f[n++] = 0x03 | (6 << 2);                    /* A-MPDU parameters */
     memset(f + n, 0, 16);
     f[n] = 0xff;                                 /* RX MCS 0-7, 8-15 with 2 paths */
-    f[n + 1] = u->ru_RfPaths > 1 ? 0xff : 0x00;
+    f[n + 1] = u->ru_RfPaths > 1 && !(u->ru_HtLimit & RTWHT_1SS) ? 0xff : 0x00;
     f[n + 12] = 0x01;                            /* TX MCS set defined */
     n += 16;
     memset(f + n, 0, 2 + 4 + 1);                 /* ext caps, TxBF, ASEL */
@@ -176,7 +182,7 @@ static LONG send_assoc_req(struct RtwUnit *u)
     n += net->ssid_len;
 
     /* all rates of the band: 1/2/5.5/11 + 6..54 on 2.4 GHz, 6..54 on 5 GHz */
-    first = IS_CH_2G_BAND(net->channel) ? 0 : 4;
+    first = IS_CH_2G_BAND(net->channel) && !(u->ru_HtLimit & RTWHT_NO_CCK) ? 0 : 4;
     count = 12 - first;
     f[n++] = 1;                          /* supported rates, at most 8 */
     f[n++] = count > 8 ? 8 : count;
@@ -662,7 +668,7 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
     /* WMM when the AP offers it (QoS data, per-TID duplicate detection at
        the AP); HT only together with WMM, as 802.11n requires */
     u->ru_Qos = net_has_wmm(net);
-    u->ru_Ht = u->ru_Qos && net_ht_cap(net) != NULL;
+    u->ru_Ht = u->ru_Qos && net_ht_cap(net) != NULL && !(u->ru_HtLimit & RTWHT_OFF);
     rtw_set_channel(u, net->channel, RTW_CHANNEL_WIDTH_20);
     /* calibrate on the operating channel before talking to the AP
        (rtw88: need_rfk -> mgd_prepare_tx -> phy_calibration) */

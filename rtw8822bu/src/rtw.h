@@ -198,6 +198,11 @@ struct RtwUnit
     ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
     ULONG              ru_PwrSum[2], ru_PwrCnt; /* OFDM RX power per path (rx2s log) */
     ULONG              ru_SynthRetries; /* RF_XTALX2 toggles redone (RF 0xb0 bit 17) */
+    ULONG              ru_ApRates[5];   /* data frames from our AP since the last rx2s line:
+                                           CCK, OFDM, HT MCS 0-7, MCS 8-15, other */
+    UBYTE              ru_ApRateMax;    /* highest descriptor rate among them */
+    UBYTE              ru_TxRate;       /* RTWTR_AUTO or a fixed descriptor rate (debug) */
+    UBYTE              ru_HtLimit;      /* RTWHT_* left out of the association (debug) */
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
     ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
     ULONG              ru_RxEmpty;      /* zero-length transfers */

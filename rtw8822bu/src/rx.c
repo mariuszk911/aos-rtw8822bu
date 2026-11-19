@@ -346,6 +346,16 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
                 if(dbm < -120) dbm = -120;
             }
             u->ru_RxFrames++;
+            /* data frames from our AP: which rate it chose for us (desc w3 RX_RATE) */
+            if(u->ru_Associated && pkt_len >= 24 && ((d[offset] >> 2) & 3) == 2 &&
+               !memcmp(d + offset + 10, u->ru_Bssid, 6))
+            {
+                UBYTE rate = le32(d + 12) & 0x7f;
+
+                u->ru_ApRates[rate < 4 ? 0 : rate < 12 ? 1 : rate < 20 ? 2 : rate < 28 ? 3 : 4]++;
+                if(rate > u->ru_ApRateMax)
+                    u->ru_ApRateMax = rate;
+            }
             /* ENC_TYPE set, not left for software, no ICV error */
             rtw_rx_frame(u, d + offset, pkt_len, dbm,
                          ((w0 >> 20) & 7) && !(w0 & BIT(27)) && !(w0 & BIT(15)));
