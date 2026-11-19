@@ -292,6 +292,9 @@ static void diag_write(struct RtwUnit *u, const char *why)
                        "on a fresh block %08lx: %ld us\n",
                 (ULONG) u->ru_RxBuf[0], (ULONG) u->ru_RxMem[0], rx_us, (ULONG) fresh, fresh_us);
         }
+        put(fh, u, "tx buffers: sync %08lx, slots %08lx %08lx %08lx %08lx\n", (ULONG) u->ru_TxBuf,
+            (ULONG) u->ru_TxSlot[0].ts_Buf, (ULONG) u->ru_TxSlot[1].ts_Buf,
+            (ULONG) u->ru_TxSlot[2].ts_Buf, (ULONG) u->ru_TxSlot[3].ts_Buf);
         CRUMB(7);
         put(fh, u, "cpu samples (every 10 ms, first task on the ready list): %ld\n", total);
         for(i = 0; i < RTW_SAMPLES; i++)
