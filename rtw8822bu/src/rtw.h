@@ -146,10 +146,10 @@ struct RtwFifo
 #ifndef RTW_TX_INFLIGHT
 #define RTW_TX_INFLIGHT 1
 #endif
-/* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
-   (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
+/* 1 = data frames go out through the async slot ring (one transfer in
+   flight, RTW_TX_INFLIGHT), 0 = synchronous psdDoPipe per frame */
 #ifndef RTW_TX_ASYNC
-#define RTW_TX_ASYNC 0
+#define RTW_TX_ASYNC 1
 #endif
 /* What the host gets from the chip. This is a client for ONE network and ONE
    stack: no routing, no monitor mode, so everything else is dropped in

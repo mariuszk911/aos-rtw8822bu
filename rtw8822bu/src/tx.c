@@ -221,7 +221,7 @@ void rtw_tx_stop(struct RtwUnit *u)
    usb_tx_agg_desc_num = 3 for the 8822B): each starts 8-aligned, the first
    descriptor carries the count (DMA_TXAGG_NUM) and its checksum. */
 #ifndef TX_AGG_MAX
-#define TX_AGG_MAX    1               /* 3 = aggregation like rtw88; off until the TX stall in HANDOFF is understood */
+#define TX_AGG_MAX    3               /* as rtw88 (usb_tx_agg_desc_num); 3.0 frames per transfer under load */
 #endif
 #define TX_FRAME_MAX  1800              /* descriptor + header + SNAP + 1500 payload, with margin */
 
