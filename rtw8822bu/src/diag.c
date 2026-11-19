@@ -68,7 +68,10 @@ AROS_UFH0(void, rtwSamplerTask)
             Enable();
 
             if(!name)
+            {
                 name = "(idle)";
+                u->ru_SampIdle++;
+            }
             u->ru_SampTotal++;
             for(i = 0; i < RTW_SAMPLES; i++)
             {
@@ -107,6 +110,7 @@ void rtw_diag_start(struct RtwUnit *u)
 {
     u->ru_SampStop = FALSE;
     u->ru_SampTotal = 0;
+    u->ru_SampIdle = 0;
     if(!RTW_DIAG_SAMPLER)
     {
         u->ru_SampTask = NULL;
@@ -120,6 +124,7 @@ void rtw_diag_start(struct RtwUnit *u)
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     u->ru_DiagDumps = 0;
     u->ru_DiagTicks = 0;
+    u->ru_DiagBusyX = u->ru_RxXfers;
     u->ru_RxDeadTicks = 0;
     u->ru_WdLastE = 0;
     u->ru_WdPrevXfers = u->ru_RxXfers;
@@ -177,6 +182,7 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     total = u->ru_SampTotal;
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     u->ru_SampTotal = 0;
+    u->ru_SampIdle = 0;
     Permit();
     CRUMB(2);
 
@@ -242,6 +248,16 @@ void rtw_diag_tick(struct RtwUnit *u)
     u->ru_WdLastE = now;
     if(++u->ru_DiagTicks == 15)         /* a healthy reference for the histograms of a stall */
         rtw_diag_dump(u, "baseline 30 s after start");
+
+    if(u->ru_DiagTicks > 16 && u->ru_DiagTicks % 5 == 0 && u->ru_SampTotal > 500 &&
+       u->ru_SampIdle * 100 / u->ru_SampTotal < 50)             /* the machine is busy: say with what */
+        rtw_diag_dump(u, "cpu busy: idle below 50%");
+    if(u->ru_DiagTicks > 15 && u->ru_DiagTicks % 10 == 0)    /* load profile: every 20 s while busy */
+    {
+        if(u->ru_RxXfers - u->ru_DiagBusyX > 5000)
+            rtw_diag_dump(u, "busy interval (20 s with many bulk IN transfers)");
+        u->ru_DiagBusyX = u->ru_RxXfers;
+    }
 
     if(u->ru_Associated && u->ru_RxXfers == u->ru_WdPrevXfers)
     {

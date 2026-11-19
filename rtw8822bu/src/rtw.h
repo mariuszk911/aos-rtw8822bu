@@ -188,10 +188,10 @@ struct RtwUnit
     /* diag.c: CPU sampler and stall dump */
     struct Task       *ru_SampTask;
     volatile BOOL      ru_SampStop;
-    ULONG              ru_SampTotal;
+    ULONG              ru_SampTotal, ru_SampIdle;
     struct RtwSamp     ru_Samp[RTW_SAMPLES];
     UWORD              ru_DiagDumps, ru_RxDeadTicks, ru_DiagTicks;
-    ULONG              ru_WdLastE, ru_WdPrevXfers, ru_DiagTxErrs;
+    ULONG              ru_WdLastE, ru_WdPrevXfers, ru_DiagTxErrs, ru_DiagBusyX;
     UWORD              ru_TxHead;   /* next slot to fill */
     struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
     ULONG              ru_TxAsync, ru_TxWaits, ru_TxErrs; /* sent, had to wait for a slot, failed */
