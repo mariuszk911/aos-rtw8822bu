@@ -29,6 +29,7 @@
 #define RTW_DIAG_FILE       "WORK:rtw_stall.txt"
 #define RTW_DIAG_MAX_DUMPS  15
 #define SAMPLE_US           10000
+#define CRUMB(n) psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "diag step %ld", (ULONG) (n))
 #ifndef RTW_DIAG_SAMPLER
 #define RTW_DIAG_SAMPLER    1       /* the CPU sampler task; 0 = off */
 #endif
@@ -168,6 +169,7 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     if(u->ru_DiagDumps >= RTW_DIAG_MAX_DUMPS)
         return;
     u->ru_DiagDumps++;
+    CRUMB(1);
 
     /* take the histogram and start the next interval */
     Forbid();
@@ -176,25 +178,32 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     u->ru_SampTotal = 0;
     Permit();
+    CRUMB(2);
 
     if(!(dos = OpenLibrary("dos.library", 39)))
         return;
+    CRUMB(3);
     DOSBase = (void *) dos;               /* the global one: put() calls Write() through it */
     if((fh = Open((STRPTR) RTW_DIAG_FILE, MODE_READWRITE)))
     {
+        CRUMB(4);
         Seek(fh, 0, OFFSET_END);
+        CRUMB(5);
         DateStamp(&ds);
+        CRUMB(6);
         put(fh, u, "---- %s (dump %ld, time %ld:%02ld)\n", (ULONG) why, (ULONG) u->ru_DiagDumps,
             (ULONG) (ds.ds_Minute / 60), (ULONG) (ds.ds_Minute % 60));
         put(fh, u, "class: rx xfers %ld empty %ld frames %ld | tx submits %ld async %ld errors %ld | "
                    "associated %ld ba %ld\n",
             u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxFrames, u->ru_TxSubmits, u->ru_TxAsync,
             u->ru_TxErrs, (ULONG) u->ru_Associated, (ULONG) u->ru_BaState);
+        CRUMB(7);
         put(fh, u, "cpu samples (every 10 ms, first task on the ready list): %ld\n", total);
         for(i = 0; i < RTW_SAMPLES; i++)
             if(samp[i].n)
                 put(fh, u, "  %3ld pct  pri %3ld  %s\n", total ? samp[i].n * 100 / total : 0,
                     (ULONG) (LONG) samp[i].pri, (ULONG) samp[i].name);
+        CRUMB(8);
         if(u->ru_ChipUp && !u->ru_RegErrors)
             put(fh, u, "regs: CR %08lx TXDMA_STATUS %08lx FIFOPAGE %08lx %08lx %08lx %08lx %08lx "
                        "TXPKT_EMPTY %08lx RCR %08lx\n",
@@ -203,6 +212,7 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
                 rtw_read32(u, REG_FIFOPAGE_INFO_3), rtw_read32(u, REG_FIFOPAGE_INFO_4),
                 rtw_read32(u, REG_FIFOPAGE_INFO_5), rtw_read32(u, REG_TXPKT_EMPTY),
                 rtw_read32(u, REG_RCR));
+        CRUMB(9);
         for(i = 0; i < 4 && i < u->ru_TxHistN; i++)
         {
             UWORD h = (u->ru_TxHistN - 1 - i) & 7;
@@ -210,8 +220,10 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
             put(fh, u, "tx -%ld: len %ld w0 %08lx w1 %08lx\n", i, u->ru_TxHistLen[h],
                 u->ru_TxHistW0[h], u->ru_TxHistW1[h]);
         }
+        CRUMB(10);
         Close(fh);
     }
+    CRUMB(11);
     DOSBase = NULL;
     CloseLibrary(dos);
 }
@@ -220,6 +232,9 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
 void rtw_diag_tick(struct RtwUnit *u)
 {
     ULONG now = rtw_eclock(u);
+
+    if(u->ru_DiagTicks >= 13 && u->ru_DiagTicks <= 16)
+        CRUMB(100 + u->ru_DiagTicks);
 
     if(u->ru_WdLastE && u->ru_EFreq &&
        (now - u->ru_WdLastE) > u->ru_EFreq * 7 / 2)         /* > 3.5 s between 2 s ticks */
