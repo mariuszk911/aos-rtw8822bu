@@ -141,7 +141,7 @@ void rtw_diag_stop(struct RtwUnit *u)
 
     u->ru_SampStop = TRUE;
     while(u->ru_SampTask && guard++ < 100)      /* up to ~2 s */
-        Delay(1);
+        psdDelayMS(20);                         /* not Delay(): this class has no global DOSBase */
 }
 
 static void put(BPTR fh, struct RtwUnit *u, const char *fmt, ...)
@@ -185,7 +185,7 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
         Seek(fh, 0, OFFSET_END);
         DateStamp(&ds);
         put(fh, u, "---- %s (dump %ld, time %ld:%02ld)\n", (ULONG) why, (ULONG) u->ru_DiagDumps,
-            (ULONG) (ds.ds_Minute / 60), (ULONG) (ds.ds_Minute % 60) * 100 / 100);
+            (ULONG) (ds.ds_Minute / 60), (ULONG) (ds.ds_Minute % 60));
         put(fh, u, "class: rx xfers %ld empty %ld frames %ld | tx submits %ld async %ld errors %ld | "
                    "associated %ld ba %ld\n",
             u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxFrames, u->ru_TxSubmits, u->ru_TxAsync,
