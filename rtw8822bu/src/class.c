@@ -180,7 +180,7 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                 /* on a 64-byte cache line: xhci.device (emu68) then DMAs
                    straight into it; up to 6.3 it copied every read into
                    an unaligned buffer through a bounce buffer, whole */
-                if(!(u->ru_RxMem[i] = AllocVec(RTW_RXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC)))
+                if(!(u->ru_RxMem[i] = AllocVec(RTW_RXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC | MEMF_CLEAR)))
                     return FALSE;
                 u->ru_RxBuf[i] = (UBYTE *) (((ULONG) u->ru_RxMem[i] + RTW_DMA_ALIGN - 1) &
                                             ~(ULONG) (RTW_DMA_ALIGN - 1));
@@ -233,6 +233,9 @@ AROS_UFH0(void, rtwUnitTask)
         {
             struct MsgPort *port = &u->ru_Unit.unit_MsgPort;
             struct IOSana2Req *io;
+            struct Message *tm;
+            struct timerequest *tr2 = NULL;   /* reorder clock, armed while frames are held */
+            BOOL rtick_armed = FALSE;
             ULONG sigs, mask;
 
             /* the unit port receives SANA-II requests from devBeginIO() */
@@ -243,6 +246,7 @@ AROS_UFH0(void, rtwUnitTask)
             port->mp_SigTask = FindTask(NULL);
             u->ru_Task = FindTask(NULL);
             Permit();
+            SetTaskPri(u->ru_Task, RTW_TASK_PRI);
             rtwSignalReady(u);
 
             u->ru_ChipUp = rtw_probe_chip(u);
@@ -277,6 +281,11 @@ AROS_UFH0(void, rtwUnitTask)
             struct timerequest *tr = tport ? (struct timerequest *) CreateIORequest(tport, sizeof(*tr)) : NULL;
             BOOL timer = tr && !OpenDevice("timer.device", UNIT_VBLANK, (struct IORequest *) tr, 0);
 
+            if(timer && (tr2 = (struct timerequest *) CreateIORequest(tport, sizeof(*tr2))))
+            {
+                tr2->tr_node.io_Device = tr->tr_node.io_Device;
+                tr2->tr_node.io_Unit = tr->tr_node.io_Unit;
+            }
             if(timer)
             {
                 tr->tr_node.io_Command = TR_ADDREQUEST;
@@ -310,15 +319,29 @@ AROS_UFH0(void, rtwUnitTask)
                     rtw_dev_process(u, io);
                     busy = TRUE;
                 }
-                if(timer && GetMsg(tport))
+                while(timer && (tm = GetMsg(tport)))
                 {
-                    rtw_sta_watchdog(u);
-                    rtw_cfg_tick(u);
-                    tr->tr_node.io_Command = TR_ADDREQUEST;
-                    tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
-                    tr->tr_time.tv_micro = 0;
-                    SendIO((struct IORequest *) tr);
+                    if(tr2 && tm == &tr2->tr_node.io_Message)
+                    {
+                        rtick_armed = FALSE;
+                        rtw_rx_reorder_tick(u);
+                    } else {
+                        rtw_sta_watchdog(u);
+                        rtw_cfg_tick(u);
+                        tr->tr_node.io_Command = TR_ADDREQUEST;
+                        tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
+                        tr->tr_time.tv_micro = 0;
+                        SendIO((struct IORequest *) tr);
+                    }
                     busy = TRUE;
+                }
+                if(tr2 && !rtick_armed && rtw_rx_reorder_pending(u))
+                {
+                    tr2->tr_node.io_Command = TR_ADDREQUEST;
+                    tr2->tr_time.tv_secs = 0;
+                    tr2->tr_time.tv_micro = RTW_REORDER_TICK_MS * 1000;
+                    SendIO((struct IORequest *) tr2);
+                    rtick_armed = TRUE;
                 }
                 if(busy)
                 {
@@ -331,6 +354,13 @@ AROS_UFH0(void, rtwUnitTask)
                     break;
             }
 
+            if(rtick_armed)
+            {
+                AbortIO((struct IORequest *) tr2);
+                WaitIO((struct IORequest *) tr2);
+            }
+            if(tr2)
+                DeleteIORequest((struct IORequest *) tr2);
             if(timer)
             {
                 AbortIO((struct IORequest *) tr);

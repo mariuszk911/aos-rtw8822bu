@@ -145,7 +145,7 @@ ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log)
         rtw_write32(u, REG_RXERR_RPT, (ULONG) RXERR_RX_FULL_DROP << 28);
         drop = rtw_read32(u, REG_RXERR_RPT) & 0xfffff;
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                       "rx2s: igi %02lx fa %ld/%ld ok/err cck %ld/%ld ofdm %ld/%ld ht %ld/%ld fulldrop %ld usb %ld bcn %ld pwr A/B %ld/%ld (%ld) syn %ld | dup %ld replay %ld undec %ld crc %ld deliv %ld unclaimed %ld | from AP cck %ld ofdm %ld mcs0-7 %ld mcs8-15 %ld other %ld max %ld | reorder late %ld timeout %ld",
+                       "rx2s: igi %02lx fa %ld/%ld ok/err cck %ld/%ld ofdm %ld/%ld ht %ld/%ld fulldrop %ld usb %ld bcn %ld pwr A/B %ld/%ld (%ld) syn %ld | dup %ld replay %ld undec %ld crc %ld deliv %ld unclaimed %ld | from AP cck %ld ofdm %ld mcs0-7 %ld mcs8-15 %ld other %ld max %ld",
                        (ULONG) u->ru_IgiHist[0], fa_cck, fa_ofdm,
                        cck & 0xffff, cck >> 16, ofdm & 0xffff, ofdm >> 16, ht & 0xffff, ht >> 16,
                        drop, frames, (ULONG) u->ru_BcnSeen,
@@ -154,14 +154,23 @@ ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log)
                        u->ru_RxUndecrypted, u->ru_RxCrc, u->ru_Stats.PacketsReceived,
                        u->ru_Stats.UnknownTypesReceived,
                        u->ru_ApRates[0], u->ru_ApRates[1], u->ru_ApRates[2], u->ru_ApRates[3],
-                       u->ru_ApRates[4], (ULONG) u->ru_ApRateMax,
-                       u->ru_RxReorderOld, u->ru_RxReorderTimeout);
+                       u->ru_ApRates[4], (ULONG) u->ru_ApRateMax);
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                       "rx2s reorder: late %ld timeouts %ld longest hold %ld ms | frames stitched %ld bad desc %ld (totals, not reset)",
+                       u->ru_RxReorderOld, u->ru_RxReorderTimeout,
+                       u->ru_RxReorderHoldMax * RTW_REORDER_TICK_MS,
+                       u->ru_RxStitched, u->ru_RxBadDesc);
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                       "rx2s frames: mgmt %ld ctrl %ld data-to-us %ld data-group %ld data-others %ld null %ld short %ld",
+                       u->ru_RxCls[0], u->ru_RxCls[1], u->ru_RxCls[2], u->ru_RxCls[3],
+                       u->ru_RxCls[4], u->ru_RxCls[5], u->ru_RxCls[6]);
         rtw_write32(u, REG_RXERR_RPT, ((ULONG) RXERR_RX_FULL_DROP << 28) | RXERR_RPT_RST);
         rtw_write32(u, REG_RXERR_RPT, (ULONG) RXERR_RX_FULL_DROP << 28);
     }
     u->ru_WdFrames = u->ru_RxFrames;
     u->ru_PwrSum[0] = u->ru_PwrSum[1] = u->ru_PwrCnt = 0;
     memset(u->ru_ApRates, 0, sizeof(u->ru_ApRates));
+    memset(u->ru_RxCls, 0, sizeof(u->ru_RxCls));
     u->ru_ApRateMax = 0;
 
     /* reset the counters */

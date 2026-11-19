@@ -118,7 +118,7 @@ struct RtwReorder
     UWORD  rr_Head;                     /* next sequence number to deliver */
     UWORD  rr_Size;                     /* window, <= RTW_REORDER_MAX */
     UWORD  rr_Stored;                   /* MPDUs held */
-    ULONG  rr_BcnMark;                  /* ru_BcnTotal when the oldest one was held */
+    ULONG  rr_TickMark;                 /* ru_ReorderTick when the oldest one was held */
     UWORD  rr_Len[RTW_REORDER_MAX];     /* 0 = slot empty */
     UBYTE  rr_HdrLen[RTW_REORDER_MAX];
     UBYTE *rr_Buf;                      /* rr_Size * RTW_REORDER_SLOT */
@@ -130,6 +130,8 @@ struct RtwFifo
     UWORD rsvd_csibuf_addr, rsvd_fw_txbuf_addr, rsvd_cpu_instr_addr;
     UWORD rsvd_h2cq_addr, rsvd_h2c_sta_info_addr, rsvd_h2c_info_addr, rsvd_drv_addr;
 };
+
+#define RTW_RX_CARRY_MAX 8192   /* the biggest frame stitched across transfers */
 
 struct RtwUnit
 {
@@ -217,10 +219,17 @@ struct RtwUnit
     ULONG              ru_SynthRetries; /* RF_XTALX2 toggles redone (RF 0xb0 bit 17) */
     ULONG              ru_ApRates[5];   /* data frames from our AP since the last rx2s line:
                                            CCK, OFDM, HT MCS 0-7, MCS 8-15, other */
+    ULONG              ru_RxCls[7];     /* frames since the last rx2s line: mgmt, ctrl, data to us,
+                                           data group addressed, data to others, null/CF, short */
     UBYTE              ru_ApRateMax;    /* highest descriptor rate among them */
     UBYTE              ru_TxRate;       /* RTWTR_AUTO or a fixed descriptor rate (debug) */
     UBYTE              ru_HtLimit;      /* RTWHT_* left out of the association (debug) */
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
+    /* a frame can straddle two bulk IN transfers (the chip's aggregate is one
+       byte stream cut at the read size): the tail waits here for its rest */
+    ULONG              ru_RxCarryLen;
+    ULONG              ru_RxStitched, ru_RxBadDesc;
+    UBYTE              ru_RxCarry[RTW_RX_CARRY_MAX];
     ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
     ULONG              ru_RxEmpty;      /* zero-length transfers */
     UWORD              ru_RxEmptyRun;   /* ... in a row */
@@ -319,6 +328,8 @@ struct RtwUnit
     ULONG              ru_BcnTotal;     /* our AP's beacons, never reset */
     ULONG              ru_RxReorderOld; /* MPDUs before the window (late retries) */
     ULONG              ru_RxReorderTimeout; /* gaps given up on */
+    ULONG              ru_ReorderTick;  /* reorder clock, one tick per RTW_REORDER_TICK_MS */
+    ULONG              ru_RxReorderHoldMax; /* longest hold in ticks since the last rx2s line */
 };
 
 /* error codes used by the chip layer */
@@ -476,6 +487,18 @@ ULONG rtw_rx_poll(struct RtwUnit *u);
 void  rtw_rx_reset_seq(struct RtwUnit *u);
 void  rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable);
 void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
+/* reorder gap timeout: a gap is given up on after RTW_REORDER_TIMEOUT_TICKS
+   ticks (mac80211 waits 100 ms) */
+#ifndef RTW_REORDER_TICK_MS
+#define RTW_REORDER_TICK_MS 25
+#endif
+#define RTW_REORDER_TIMEOUT_TICKS 3
+/* unit task priority; Poseidon subtasks default to 5, above applications */
+#ifndef RTW_TASK_PRI
+#define RTW_TASK_PRI 0
+#endif
+BOOL  rtw_rx_reorder_tick(struct RtwUnit *u);
+BOOL  rtw_rx_reorder_pending(struct RtwUnit *u);
 BOOL  rtw_rx_reorder_start(struct RtwUnit *u, UBYTE tid, UWORD size, UWORD ssn);
 void  rtw_rx_reorder_stop(struct RtwUnit *u, UBYTE tid, BOOL deliver);
 

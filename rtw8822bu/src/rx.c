@@ -342,28 +342,56 @@ static void reorder_mpdu(struct RtwUnit *u, struct RtwReorder *r, UBYTE *hdr, UL
     r->rr_Len[slot] = len;
     r->rr_HdrLen[slot] = hdrlen;
     if(!r->rr_Stored++)
-        r->rr_BcnMark = u->ru_BcnTotal;
+        r->rr_TickMark = u->ru_ReorderTick;
     reorder_release_ready(u, r);
 }
 
-/* Gaps the AP gave up on (retry limit, no BAR seen here): after two of
-   its beacons (~200 ms; mac80211 waits 100 ms) deliver what is held. */
-static void reorder_timeouts(struct RtwUnit *u)
+/* Anything held? The unit task runs the reorder clock only meanwhile. */
+BOOL rtw_rx_reorder_pending(struct RtwUnit *u)
 {
     UBYTE tid;
 
     for(tid = 0; tid < 8; tid++)
+        if(u->ru_Reorder[tid] && u->ru_Reorder[tid]->rr_Stored)
+            return TRUE;
+    return FALSE;
+}
+
+/* Reorder clock tick. Gaps the AP gave up on (retry limit, no BAR seen
+   here) are skipped after RTW_REORDER_TIMEOUT_TICKS: deliver what is held.
+   Returns TRUE while something is still held. */
+BOOL rtw_rx_reorder_tick(struct RtwUnit *u)
+{
+    UBYTE tid;
+    BOOL more = FALSE;
+
+    u->ru_ReorderTick++;
+    for(tid = 0; tid < 8; tid++)
     {
         struct RtwReorder *r = u->ru_Reorder[tid];
+        ULONG held;
 
-        if(!r || !r->rr_Stored || u->ru_BcnTotal - r->rr_BcnMark < 2)
+        if(!r || !r->rr_Stored)
             continue;
+        held = u->ru_ReorderTick - r->rr_TickMark;
+        if(held < RTW_REORDER_TIMEOUT_TICKS)
+        {
+            more = TRUE;
+            continue;
+        }
+        if(held > u->ru_RxReorderHoldMax)
+            u->ru_RxReorderHoldMax = held;
         while(r->rr_Stored && !r->rr_Len[r->rr_Head % r->rr_Size])
             r->rr_Head = (r->rr_Head + 1) & 0xfff;
         u->ru_RxReorderTimeout++;
         reorder_release_ready(u, r);
-        r->rr_BcnMark = u->ru_BcnTotal;
+        if(r->rr_Stored)
+        {
+            r->rr_TickMark = u->ru_ReorderTick;
+            more = TRUE;
+        }
     }
+    return more;
 }
 
 static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted)
@@ -468,7 +496,7 @@ static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm, BOO
 
 /* One bulk IN transfer: several packets when RX aggregation is on,
    each 8-byte aligned (rtw_usb_rx_handler). */
-static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
+static BOOL rtw_rx_parse(struct RtwUnit *u, UBYTE *buf, ULONG len, ULONG *tail)
 {
     UBYTE *d = buf;
 
@@ -487,15 +515,22 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
         if(pkt_len == 0)
         {
             u->ru_RxShort++;
-            break;
+            return FALSE;
         }
         if(d + total > buf + len)
         {
+            /* the frame goes on in the next transfer */
+            if(tail && total <= RTW_RX_CARRY_MAX)
+            {
+                *tail = (ULONG) (d - buf);
+                return TRUE;
+            }
+            u->ru_RxBadDesc++;
             if(++u->ru_RxBad <= 6)
                 psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
                                "RX bad desc at %ld/%ld: w0=%08lx w2=%08lx total=%ld",
                                (ULONG) (d - buf), len, w0, w2, total);
-            break;
+            return FALSE;
         }
         if(w2 & BIT(28))
             rtw_rx_c2h(u, d + offset, pkt_len);
@@ -520,6 +555,19 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
                 if(dbm < -120) dbm = -120;
             }
             u->ru_RxFrames++;
+            if(pkt_len < 24)
+                u->ru_RxCls[6]++;
+            else
+            {
+                UBYTE ftype = (d[offset] >> 2) & 3;
+
+                if(ftype == 0)      u->ru_RxCls[0]++;
+                else if(ftype == 1) u->ru_RxCls[1]++;
+                else if(d[offset] & 0x40) u->ru_RxCls[5]++;
+                else if(d[offset + 4] & 1) u->ru_RxCls[3]++;
+                else if(!memcmp(d + offset + 4, u->ru_CurAddr, 6)) u->ru_RxCls[2]++;
+                else u->ru_RxCls[4]++;
+            }
             /* data frames from our AP: which rate it chose for us (desc w3 RX_RATE) */
             if(u->ru_Associated && pkt_len >= 24 && ((d[offset] >> 2) & 3) == 2 &&
                !memcmp(d + offset + 10, u->ru_Bssid, 6))
@@ -535,6 +583,80 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
                          ((w0 >> 20) & 7) && !(w0 & BIT(27)) && !(w0 & BIT(15)));
         }
         d += (total + 7) & ~7;
+    }
+    /* a few bytes of the next descriptor at the end (the buffer is zeroed
+       past the data, so zeros are just padding) */
+    if(tail && d < buf + len)
+    {
+        UBYTE *p;
+
+        for(p = d; p < buf + len; p++)
+            if(*p)
+            {
+                *tail = (ULONG) (d - buf);
+                return TRUE;
+            }
+    }
+    return FALSE;
+}
+
+/* Finish the frame left over from the previous transfer with the start of
+   this one. Returns where parsing of the buffer goes on. */
+static ULONG rtw_rx_stitch(struct RtwUnit *u, UBYTE *buf, ULONG len)
+{
+    ULONG have = u->ru_RxCarryLen, pos = 0, n, w0, total;
+    UBYTE *c = u->ru_RxCarry;
+
+    u->ru_RxCarryLen = 0;
+    if(have < RX_DESC_SZ)
+    {
+        n = RX_DESC_SZ - have;
+        if(n > len)
+            n = len;
+        CopyMem(buf, c + have, n);
+        have += n;
+        pos = n;
+        if(have < RX_DESC_SZ)
+        {
+            u->ru_RxCarryLen = have;
+            return len;
+        }
+    }
+    w0 = le32(c);
+    total = RX_DESC_SZ + ((w0 >> 16) & 0xf) * 8 + ((w0 >> 24) & 3) + (w0 & 0x3fff);
+    if(!(w0 & 0x3fff) || total > RTW_RX_CARRY_MAX || total < have)
+    {
+        u->ru_RxBadDesc++;                   /* out of step: parse as it comes */
+        return 0;
+    }
+    n = total - have;
+    if(n > len - pos)
+        n = len - pos;
+    CopyMem(buf + pos, c + have, n);
+    have += n;
+    pos += n;
+    if(have < total)
+    {
+        u->ru_RxCarryLen = have;
+        return len;
+    }
+    rtw_rx_parse(u, c, total, NULL);
+    u->ru_RxStitched++;
+    pos += ((total + 7) & ~7UL) - total;     /* the next descriptor is 8-aligned */
+    return pos > len ? len : pos;
+}
+
+static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
+{
+    ULONG pos = 0, tail;
+
+    if(u->ru_RxCarryLen)
+        pos = rtw_rx_stitch(u, buf, len);
+    if(pos < len && rtw_rx_parse(u, buf + pos, len - pos, &tail))
+    {
+        tail += pos;
+        u->ru_RxCarryLen = len - tail;
+        CopyMem(buf + tail, u->ru_RxCarry, u->ru_RxCarryLen);
     }
 }
 
@@ -557,6 +679,7 @@ BOOL rtw_rx_start(struct RtwUnit *u)
         if(!u->ru_RxPipe[i] || !u->ru_RxBuf[i])
             return FALSE;
     rtw_rx_reset_seq(u);
+    u->ru_RxCarryLen = 0;
     u->ru_RxErrRun = 0;
     u->ru_RxRunning = TRUE;
     for(i = 0; i < RTW_RX_XFERS; i++)
@@ -615,6 +738,9 @@ BOOL rtw_rx_complete(struct RtwUnit *u, struct PsdPipe *pp)
         {
             u->ru_RxEmptyRun = 0;
             rtw_rx_buffer(u, u->ru_RxBuf[i], actual);
+            /* what is past the real data on the next, shorter transfer must
+               not parse as the frames of this one */
+            memset(u->ru_RxBuf[i], 0, actual);
         } else {
             /* empty completions can come back to back from the host
                controller; resubmitting at once would starve the system */
@@ -653,7 +779,5 @@ ULONG rtw_rx_poll(struct RtwUnit *u)
     while((pp = (struct PsdPipe *) GetMsg(u->ru_TaskMsgPort)))
         if(rtw_rx_complete(u, pp))
             n++;
-    if(n)
-        reorder_timeouts(u);
     return n;
 }
