@@ -3,42 +3,23 @@
 Poseidon class + SANA-II driver for Realtek RTL8822BU USB WLAN (e.g. Edimax EW-7822ULC, 7392:b822),
 for AmigaOS 3.2 / Roadshow. Chip logic is ported from Linux rtw88 (GPL-2.0 OR BSD-3-Clause).
 
-Design: one binary. Like asixeth.class, the class binds the USB device and will register
+One binary: like asixeth.class, the class binds the USB device and registers
 `rtw8822bu.device` (SANA-II + wireless extensions from `include/devices/sana2wireless.h`).
 
-## Build
+## Status
 
-    ./build.sh            # uses amigadev/m68k-amigaos-gcc:with-make, output build/rtw8822bu.class
-    POSEIDON_SDK=/path/to/poseidon-usb-main ./build.sh   # SDK needs build/sdk headers generated
+Works with Roadshow every day: boot, auto-connect, DHCP, WPA2-PSK (in-driver supplicant or
+WirelessManager), 802.11n 20 MHz with A-MPDU both ways. Measured on Emu68 (Pi 4), Poseidon 6.2,
+xhci.device 6.3, AP on channel 1: **21.5 Mbit/s down / 12.4 up** with AmiSpeedTest; ~38 / ~19
+Mbit/s with the UDP harness (`RtwBench`). Open work and known limits: `../TODO.md`; history,
+measurements and the test procedure: `../HANDOFF.md`.
 
-## Milestones
+## Install
 
-1. [x] Bind device, vendor register access, chip ID dump to Poseidon error log
-2. [x] Power-on sequence, efuse read (MAC address)
-3. [x] Firmware download (rtw8822b_fw.bin from `DEVS:Firmware/`), MAC init (queues, H2C)
-   [x] PHY: MAC/BB/AGC/RF tables (verified write-for-write against Linux), TRX mode, RFE, BF init
-   [x] H2C general/phydm info, WiFi-only BT-coex settings
-4. [x] Channel switching (2.4/5 GHz, 20/40/80 MHz), bulk IN RX, passive scan test (beacons parsed)
-   [x] Always-pending async bulk IN, timed dwell (500/250 ms), RSSI from PHY status
-   [x] DIG (dynamic IGI from false-alarm counters)
-   [ ] Weak APs (< -80 dBm) sometimes missed: needs active probe requests
-   [x] S2_GETNETWORKS (prism2-compatible tag lists incl. IEs), tested with RtwScan
-   [x] TX power per channel (eFuse calibration; by-rate/limit tables not yet)
-5. [x] SANA-II device skeleton: open/close/BeginIO/AbortIO, DEVICEQUERY, GETSTATIONADDRESS,
-       CONFIGINTERFACE, ONLINE/OFFLINE, NSCMD_DEVICEQUERY; units survive unplug
-   [ ] Scan without blocking the unit; S2_ONEVENT
-   [x] RX data path: bulk IN always pending in the unit task, RX aggregation,
-       802.11 → Ethernet, CMD_READ/S2_READORPHAN with buffer management (untested
-       until association works)
-   [x] Open-network association (auth/assoc, port/BSSID/AID, media status + RA H2C),
-       S2_SETOPTIONS / S2_GETNETWORKINFO / S2_ONEVENT (untested on hardware)
-   [x] TX data path (CMD_WRITE/S2_BROADCAST/S2_MULTICAST, RAW), beacon-loss watchdog;
-       tested: DHCPDISCOVER/OFFER with a phone hotspot (`RtwJoin DHCP`)
-   [ ] Roadshow: AddNetInterface + DHCP
-6. [x] WPA2-PSK (EAPOL 4-way in driver, hardware CCMP), tested with a phone hotspot
-   [x] WirelessManager (C:WirelessManager DEVICE rtw8822bu.device) does the handshake
-       itself and sets the keys with S2_SETKEY, like with wifipi.device
-   [ ] Roadshow / lwip-amiga end-to-end (lwip-amiga allows one interface at a time)
+1. Copy `rtw88/rtw8822b_fw.bin` from linux-firmware to `DEVS:Firmware/rtw8822b_fw.bin`.
+2. Copy `build/rtw8822bu.class` to `SYS:Classes/USB/`, add it in Trident and save the prefs.
+3. Plug the adapter in. Configure WiFi in Trident's Settings window (below) or use
+   WirelessManager, then add a Roadshow interface for `rtw8822bu.device` unit 0 with DHCP.
 
 ## WiFi settings
 
@@ -70,26 +51,32 @@ adapter present) opens a small WiFi manager: status and signal, a network list
 - `RtwSettings` (Amiga): open the WiFi settings window from the shell (same as Trident's
   Settings button on the class). The class must be loaded.
 - `RtwScan` (Amiga): list networks via S2_GETNETWORKS. `DEVICE/K,UNIT/K/N,SSID/K`
-- `RtwJoin` (Amiga): join an open network, show or leave the link, print received frames.
-  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S` — e.g. `RtwJoin MyNet LISTEN SECS 20`;
+- `RtwJoin` (Amiga, diagnosis): join a network, show or leave the link, print received frames.
+  `SSID,BSSID/K,DEVICE/K,UNIT/K/N,LEAVE/S,LISTEN/S,SECS/K/N,DHCP/S,PASS/K,ARP/K,FROM/K,PING/K,
+  COUNT/K/N,SIZE/K/N,SAVE/S,EXTMGR/K,TXRATE/K/N,HTLIMIT/K/N` — e.g. `RtwJoin MyNet LISTEN SECS 20`;
   `RtwJoin DHCP` sends a DHCPDISCOVER and prints the offer (end-to-end test without Roadshow),
-  `ARP <ip> FROM <ip>` checks unicast replies, `PASS <passphrase>` joins WPA2-PSK networks,
-  `SAVE` stores the joined network as the start-up one, `EXTMGR ON|OFF` sets the external-manager flag.
+  `ARP <ip> FROM <ip>` checks unicast replies, `PING <ip> FROM <ip>` pings (busy-polls: not for
+  timing), `PASS <passphrase>` joins WPA2-PSK networks (without it the stored PMK is used),
+  `SAVE` stores the joined network as the start-up one, `EXTMGR ON|OFF` sets the external-manager
+  flag, `TXRATE` fixes our TX rate, `HTLIMIT` leaves out HT capabilities on the next join.
+  `RtwJoin <ssid>` re-joins even when already joined.
+- `RtwBench` (Amiga) + `tools/bench_server.py` (PC, UDP 5201): throughput without a TCP/IP
+  stack, on the existing association. `PEER/A,FROM/K,MODE/K,SECS/K/N,SIZE/K/N,RATE/K/N,PORT/K/N,
+  COUNT/K/N,DEVICE/K,UNIT/K/N,DEPTH/K/N,PRI/K/N`; `MODE UP|DOWN|ECHO`, `RATE` in kbit/s for
+  downloads, `DEPTH` writes in flight, `PRI` task priority (`DEPTH 8 PRI 10` imitates Roadshow).
 - `RtwReg` (Amiga, debug): read/write chip registers through private S2_SETOPTIONS tags.
-  `ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N` — e.g. `RtwReg 0x800 COUNT 64`,
-  `RtwReg 0x808 MASK 0xff SET 0x11`, `RtwReg 0x18 RF PATH 1`. `MON <ch> SECS <n>` parks on
-  channel `<ch>` (when not associated; `MON 0` keeps the channel) and logs the PHY RX
-  counters (`rx2s:` lines, CCK/OFDM/HT ok/err of every frame on the channel) to RtwLog.
+  `ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,
+  QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S` — e.g. `RtwReg 0x800 COUNT 64`,
+  `RtwReg 0x808 MASK 0xff SET 0x11` (the value is shifted to the mask's lowest bit),
+  `RtwReg 0x18 RF PATH 1`. `MON <ch> SECS <n>` parks on channel `<ch>` (when not associated;
+  `MON 0` keeps the channel) and logs the PHY RX counters (`rx2s:` lines) to RtwLog.
+  `DUMP` writes a CPU histogram since the last dump to `WORK:rtw_stall.txt`; `QUIET <n>` runs a
+  window of n s without a pending bulk IN (`NORX`) and/or register polling (`NOREGS`);
+  `MOVE` / `CROSS` move the RX buffers (`CROSS`: across a 64 KB boundary on purpose).
 - `tools/test_crypto.c` (host): `cc -DRTW_HOST_TEST -Isrc -o test_crypto tools/test_crypto.c src/crypto.c`
   Run it in the foreground: started with `run` through the bridge it never produced output.
 - `tools/usbmon_regs.py`: decode a Linux usbmon capture into register reads/writes.
 - `tools/gen_pwrseq.py`, `tools/gen_defs.py`, `tools/gen_tables.py`: regenerate headers from Linux rtw88 sources.
-
-## Testing milestone 1
-
-Copy `build/rtw8822bu.class` to `SYS:Classes/USB/`, run `AddUSBClasses` (or add it in Trident),
-plug the card in, then run `PsdErrorlog`. Expected lines: `Bound to ...`, `Chip: SYS_CFG1=...`,
-and nine `reg[...]` values.
 
 ## Build note
 
