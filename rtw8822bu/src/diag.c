@@ -17,6 +17,7 @@
 #include "common.h"
 #include "rtw.h"
 #include "reg.h"
+#include "rtw8822bu.h"
 
 #include <dos/dos.h>
 #include <proto/dos.h>
@@ -193,7 +194,41 @@ static void put(BPTR fh, struct RtwUnit *u, const char *fmt, ...)
     Write(fh, buf, len);
 }
 
+static void diag_write(struct RtwUnit *u, const char *why);
+
+/* microseconds that CachePreDMA + CachePostDMA take over len bytes at buf,
+   the pair xhci.device runs on every bulk IN buffer. Nothing may DMA
+   into buf meanwhile. */
+ULONG rtw_dma_probe_us(struct RtwUnit *u, APTR buf, ULONG len)
+{
+    ULONG t0, t1, l = len;
+
+    if(!TimerBase || !(t0 = rtw_eclock(u)) || !u->ru_EFreq)
+        return 0;
+    CachePreDMA(buf, &l, 0);
+    l = len;
+    CachePostDMA(buf, &l, 0);
+    t1 = rtw_eclock(u);
+    return (t1 - t0) * 1000 / (u->ru_EFreq / 1000 ? u->ru_EFreq / 1000 : 1);
+}
+
 void rtw_diag_dump(struct RtwUnit *u, const char *why)
+{
+    if(u->ru_DiagDumps >= RTW_DIAG_MAX_DUMPS)
+        return;
+    diag_write(u, why);
+}
+
+/* asked for (RtwReg QUIET): not counted against RTW_DIAG_MAX_DUMPS */
+void rtw_diag_mark(struct RtwUnit *u, const char *why)
+{
+    UWORD n = u->ru_DiagDumps;
+
+    diag_write(u, why);
+    u->ru_DiagDumps = n;
+}
+
+static void diag_write(struct RtwUnit *u, const char *why)
 {
     struct Library *dos;
     struct DateStamp ds;
@@ -203,8 +238,6 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     ULONG total, i;
     BPTR fh;
 
-    if(u->ru_DiagDumps >= RTW_DIAG_MAX_DUMPS)
-        return;
     u->ru_DiagDumps++;
     CRUMB(1);
 
@@ -240,6 +273,25 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
                    "associated %ld ba %ld\n",
             u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxFrames, u->ru_TxSubmits, u->ru_TxAsync,
             u->ru_TxErrs, (ULONG) u->ru_Associated, (ULONG) u->ru_BaState);
+        {
+            BOOL was = u->ru_RxRunning;
+            ULONG rx_us, fresh_us = 0;
+            APTR fresh;
+
+            if(was)
+                rtw_rx_stop(u);
+            rx_us = u->ru_RxBuf[0] ? rtw_dma_probe_us(u, u->ru_RxBuf[0], RTW_RX_READ) : 0;
+            if(was)
+                rtw_rx_start(u);
+            if((fresh = AllocVec(RTW_RXBUF_SIZE, MEMF_PUBLIC)))
+            {
+                fresh_us = rtw_dma_probe_us(u, fresh, RTW_RX_READ);
+                FreeVec(fresh);
+            }
+            put(fh, u, "rx buffer %08lx (allocation %08lx): CachePreDMA+PostDMA %ld us; "
+                       "on a fresh block %08lx: %ld us\n",
+                (ULONG) u->ru_RxBuf[0], (ULONG) u->ru_RxMem[0], rx_us, (ULONG) fresh, fresh_us);
+        }
         CRUMB(7);
         put(fh, u, "cpu samples (every 10 ms, first task on the ready list): %ld\n", total);
         for(i = 0; i < RTW_SAMPLES; i++)
@@ -296,6 +348,17 @@ void rtw_diag_tick(struct RtwUnit *u)
 {
     ULONG now = rtw_eclock(u);
 
+    if(u->ru_QuietTicks)
+    {
+        /* a quiet window: its histogram is the measurement, no automatic
+           dump may cut it, and missing RX is the point of it */
+        u->ru_WdLastE = now;
+        u->ru_WdPrevXfers = u->ru_RxXfers;
+        u->ru_DiagBusyX = u->ru_RxXfers;
+        u->ru_RxDeadTicks = 0;
+        return;
+    }
+
     if(u->ru_DiagTicks >= 13 && u->ru_DiagTicks <= 16)
         CRUMB(100 + u->ru_DiagTicks);
 
@@ -330,4 +393,71 @@ void rtw_diag_tick(struct RtwUnit *u)
         u->ru_DiagTxErrs = u->ru_TxErrs;
         rtw_diag_dump(u, "bulk OUT failed");
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Quiet windows (RTWINFO_Quiet): what of ours keeps the xHCI busy?   */
+
+void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs)
+{
+    ULONG ticks = (secs + RTW_WATCHDOG_SECS - 1) / RTW_WATCHDOG_SECS;
+
+    if(u->ru_QuietTicks)
+        rtw_quiet_end(u);
+    rtw_diag_mark(u, (flags & RTWQ_DUMP) ? "asked for" : "before a quiet window (since the last dump)");
+    if(flags & RTWQ_DUMP)
+        return;
+    if(flags & RTWQ_MOVE)
+    {
+        BOOL was = u->ru_RxRunning;
+        UWORD i;
+
+        if(was)
+            rtw_rx_stop(u);
+        for(i = 0; i < RTW_RX_XFERS; i++)
+        {
+            /* allocated before the old one is freed: a different address */
+            APTR mem;
+            UBYTE *buf = rtw_dma_alloc(RTW_RXBUF_SIZE, RTW_RX_READ, &mem, (flags & RTWQ_CROSS) != 0);
+
+            if(!buf)
+                break;
+            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "RX buffer %ld moved from %08lx to %08lx",
+                           (ULONG) i, (ULONG) u->ru_RxBuf[i], (ULONG) buf);
+            FreeVec(u->ru_RxMem[i]);
+            u->ru_RxMem[i] = mem;
+            u->ru_RxBuf[i] = buf;
+        }
+        if(was)
+            rtw_rx_start(u);
+        flags &= ~(RTWQ_MOVE | RTWQ_CROSS);
+    }
+    if(!ticks)
+        ticks = 1;
+    u->ru_QuietTicks = ticks > 60 ? 60 : (UBYTE) ticks;
+    u->ru_QuietFlags = (UWORD) flags;
+    if((flags & RTWQ_RX) && u->ru_RxRunning)
+        rtw_rx_stop(u);
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Quiet window: %ld s, %s%s%s",
+                   (ULONG) u->ru_QuietTicks * RTW_WATCHDOG_SECS,
+                   (flags & RTWQ_RX) ? (STRPTR) "no RX " : (STRPTR) "",
+                   (flags & RTWQ_REGS) ? (STRPTR) "no register polling " : (STRPTR) "",
+                   (flags & (RTWQ_RX | RTWQ_REGS)) ? (STRPTR) "" : (STRPTR) "normal (reference)");
+}
+
+void rtw_quiet_end(struct RtwUnit *u)
+{
+    char why[80];
+    UWORD flags = u->ru_QuietFlags;
+
+    psdSafeRawDoFmt(why, sizeof(why), "quiet window: %s%s%s", (ULONG)
+                    ((flags & RTWQ_RX) ? "no RX " : ""), (ULONG) ((flags & RTWQ_REGS) ? "no register polling " : ""),
+                    (ULONG) ((flags & (RTWQ_RX | RTWQ_REGS)) ? "" : "normal (reference)"));
+    u->ru_QuietTicks = 0;
+    u->ru_QuietFlags = 0;
+    rtw_diag_mark(u, why);
+    if((flags & RTWQ_RX) && u->ru_ChipUp && !u->ru_RxRunning)
+        rtw_rx_start(u);
+    u->ru_BcnMiss = 0;
+    u->ru_BcnSeen = 1;      /* no link loss for the beacons we did not read */
 }

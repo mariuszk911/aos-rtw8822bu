@@ -116,6 +116,24 @@ static void rtwSignalReady(struct RtwUnit *u)
 
 #define ps u->ru_PsdBase
 
+/* len bytes, 64-byte aligned, of which the first dma bytes (what one USB
+   transfer uses) lie within one 64 KB block (RTW_DMA_BOUNDARY); *mem gets
+   the allocation to FreeVec(). cross (debug, RtwReg QUIET MOVE CROSS):
+   put a boundary 8 KB into the buffer on purpose. */
+UBYTE *rtw_dma_alloc(ULONG len, ULONG dma, APTR *mem, BOOL cross)
+{
+    ULONG size = len + (cross ? RTW_DMA_BOUNDARY + 8192 : dma) + RTW_DMA_ALIGN, b;
+
+    if(!(*mem = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR)))
+        return NULL;
+    b = ((ULONG) *mem + RTW_DMA_ALIGN - 1) & ~(ULONG) (RTW_DMA_ALIGN - 1);
+    if(cross)
+        b = ((b + 8192 + RTW_DMA_BOUNDARY - 1) & ~(ULONG) (RTW_DMA_BOUNDARY - 1)) - 8192;
+    else if((b ^ (b + dma - 1)) & ~(ULONG) (RTW_DMA_BOUNDARY - 1))
+        b = (b + dma - 1) & ~(ULONG) (RTW_DMA_BOUNDARY - 1);     /* start at the boundary */
+    return (UBYTE *) b;
+}
+
 static BOOL rtwUnitSetup(struct RtwUnit *u)
 {
     if(!(u->ru_CtrlBuf = AllocVec(64, MEMF_PUBLIC|MEMF_CLEAR)))
@@ -132,7 +150,7 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                 PPA_NakTimeoutTime, 1000,
                 TAG_END);
 
-    if(!(u->ru_TxBuf = AllocVec(RTW_TXBUF_SIZE, MEMF_PUBLIC|MEMF_CLEAR)))
+    if(!(u->ru_TxBuf = rtw_dma_alloc(RTW_TXBUF_SIZE, RTW_TXBUF_SIZE, &u->ru_TxMem, FALSE)))
         return FALSE;
 
     {
@@ -176,14 +194,12 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                             PPA_NakTimeout, TRUE,
                             PPA_NakTimeoutTime, 1000,
                             TAG_END);
-                if(!(ts->ts_Mem = AllocVec(RTW_TXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC | MEMF_CLEAR)))
+                if(!(ts->ts_Buf = rtw_dma_alloc(RTW_TXBUF_SIZE, RTW_TXBUF_SIZE, &ts->ts_Mem, FALSE)))
                 {
                     psdFreePipe(ts->ts_Pipe);
                     ts->ts_Pipe = NULL;
                     break;
                 }
-                ts->ts_Buf = (UBYTE *) (((ULONG) ts->ts_Mem + RTW_DMA_ALIGN - 1) &
-                                        ~(ULONG) (RTW_DMA_ALIGN - 1));
             }
             if(i < RTW_TX_SLOTS && i)            /* all or nothing: no async TX */
                 while(i--)
@@ -213,10 +229,8 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                 /* on a 64-byte cache line: xhci.device (emu68) then DMAs
                    straight into it; up to 6.3 it copied every read into
                    an unaligned buffer through a bounce buffer, whole */
-                if(!(u->ru_RxMem[i] = AllocVec(RTW_RXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC | MEMF_CLEAR)))
+                if(!(u->ru_RxBuf[i] = rtw_dma_alloc(RTW_RXBUF_SIZE, RTW_RX_READ, &u->ru_RxMem[i], FALSE)))
                     return FALSE;
-                u->ru_RxBuf[i] = (UBYTE *) (((ULONG) u->ru_RxMem[i] + RTW_DMA_ALIGN - 1) &
-                                            ~(ULONG) (RTW_DMA_ALIGN - 1));
             }
         }
         if(!u->ru_NumOut)
@@ -256,7 +270,8 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     if(u->ru_TaskMsgPort) { DeleteMsgPort(u->ru_TaskMsgPort); u->ru_TaskMsgPort = NULL; }
     if(u->ru_CtrlBuf)     { FreeVec(u->ru_CtrlBuf); u->ru_CtrlBuf = NULL; }
     if(u->ru_EfuseMap)    { FreeVec(u->ru_EfuseMap); u->ru_EfuseMap = NULL; }
-    if(u->ru_TxBuf)       { FreeVec(u->ru_TxBuf); u->ru_TxBuf = NULL; }
+    if(u->ru_TxMem)       { FreeVec(u->ru_TxMem); u->ru_TxMem = NULL; }
+    u->ru_TxBuf = NULL;
     if(u->ru_Fw)          { FreeVec(u->ru_Fw); u->ru_Fw = NULL; }
     if(u->ru_Nets)        { FreeVec(u->ru_Nets); u->ru_Nets = NULL; }
 }

@@ -177,7 +177,8 @@ struct RtwPcSamp { ULONG key; ULONG n; };
 struct RtwTxSlot
 {
     struct PsdPipe *ts_Pipe;
-    UBYTE          *ts_Mem, *ts_Buf;            /* ts_Buf: RTW_TXBUF_SIZE, cache-line aligned */
+    APTR            ts_Mem;
+    UBYTE          *ts_Buf;           /* ts_Buf: RTW_TXBUF_SIZE, cache-line aligned */
     BOOL            ts_Pending;
     ULONG           ts_Off;                    /* next frame starts here (8-aligned) */
     ULONG           ts_Len;                    /* bytes used, without the last padding */
@@ -212,6 +213,7 @@ struct RtwUnit
     struct PsdPipe    *ru_EPOutPipe[3];
     UBYTE              ru_NumOut;
     UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes, management frames (synchronous) */
+    APTR               ru_TxMem;    /* the allocation behind it */
     struct RtwTxSlot   ru_TxSlot[RTW_TX_SLOTS];
     ULONG              ru_TxHistLen[8], ru_TxHistW0[8], ru_TxHistW1[8], ru_TxHistN;  /* last transfers, for the stall dump */
     /* diag.c: CPU sampler and stall dump */
@@ -282,7 +284,7 @@ struct RtwUnit
     /* receive path (rx.c) */
     struct PsdPipe    *ru_RxPipe[RTW_RX_XFERS];
     UBYTE             *ru_RxBuf[RTW_RX_XFERS];  /* RTW_RXBUF_SIZE bytes each, 64-byte aligned */
-    UBYTE             *ru_RxMem[RTW_RX_XFERS];  /* the allocations behind them */
+    APTR               ru_RxMem[RTW_RX_XFERS];  /* the allocations behind them */
     BOOL               ru_RxPending[RTW_RX_XFERS];
     BOOL               ru_RxRunning;
     UWORD              ru_RxErrRun;     /* consecutive bulk IN errors */
@@ -325,6 +327,8 @@ struct RtwUnit
     BOOL               ru_Ht;           /* HT (802.11n) association */
     UBYTE              ru_PhyLog;       /* watchdog ticks left with RX counter logging */
     UBYTE              ru_IgiFixed;     /* debug: DIG off, IGI held at this value */
+    UBYTE              ru_QuietTicks;   /* debug: watchdog ticks left in a quiet window */
+    UWORD              ru_QuietFlags;   /* RTWQ_*: what the window leaves out */
     ULONG              ru_WdFrames;     /* ru_RxFrames at the last tick */
     /* DIG state (rtw_dm_info) */
     BOOL               ru_DigReady;
@@ -442,6 +446,12 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
 #define RTW_TXBUF_SIZE 8192
 #define RTW_RXBUF_SIZE 32768
 #define RTW_DMA_ALIGN  64        /* Emu68/xhci.device cache line */
+/* xhci.device splits a transfer at every 64 KB boundary of its buffer
+   (one TRB per piece). A bulk IN read whose buffer crossed one made each
+   short completion cost the xhci.device task ~150 ms: 60-95% CPU at idle,
+   in the one class start in four (16 KB of 64) that put the buffer there. */
+#define RTW_DMA_BOUNDARY 0x10000
+UBYTE *rtw_dma_alloc(ULONG len, ULONG dma, APTR *mem, BOOL cross);
 /* bytes requested per bulk IN read. With USB RX aggregation a transfer
    holds frames up to the threshold (RTW_RX_AGG_TH) plus one more frame
    (at most ~4 KB: 3839-byte A-MSDU + descriptor + PHY status), so the read
@@ -621,6 +631,10 @@ void rtw_diag_start(struct RtwUnit *u);
 void rtw_diag_stop(struct RtwUnit *u);
 void rtw_diag_dump(struct RtwUnit *u, const char *why);
 void rtw_diag_tick(struct RtwUnit *u);
+void rtw_diag_mark(struct RtwUnit *u, const char *why);
+ULONG rtw_dma_probe_us(struct RtwUnit *u, APTR buf, ULONG len);
+void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs);
+void rtw_quiet_end(struct RtwUnit *u);
 
 extern const char rtw_libname[];
 

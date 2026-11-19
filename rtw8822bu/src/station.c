@@ -611,6 +611,8 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
 void rtw_sta_watchdog(struct RtwUnit *u)
 {
     rtw_diag_tick(u);
+    if(u->ru_QuietTicks && !--u->ru_QuietTicks)
+        rtw_quiet_end(u);
     /* load check: USB transfers per tick, logged while they are high and
        a few times at start (bring-up aid) */
     {
@@ -649,9 +651,9 @@ void rtw_sta_watchdog(struct RtwUnit *u)
         u->ru_TxCmdN = u->ru_TxCmdT = u->ru_TxSendT = u->ru_TxWaitT = u->ru_TxWaitN = 0;
     }
     /* gain control from the false-alarm counters, linked or not */
-    if(!u->ru_Scanning && u->ru_ChipUp)
+    if(!u->ru_Scanning && u->ru_ChipUp && !(u->ru_QuietFlags & RTWQ_REGS))
         rtw_dig(u);
-    if(!u->ru_Associated || u->ru_Scanning)
+    if(!u->ru_Associated || u->ru_Scanning || (u->ru_QuietFlags & RTWQ_RX))
         return;
     if(u->ru_BcnSeen)
         u->ru_BcnMiss = 0;

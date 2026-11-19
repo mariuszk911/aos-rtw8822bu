@@ -66,6 +66,18 @@
 #define RTWHT_NO_CCK        0x10    /* OFDM rates only in supported rates (as Linux sends) */
 #define RTWHT_DECLINE_BA    0x20    /* decline the AP's ADDBA (no RX A-MPDU), the old behaviour */
 
+/* ULONG (flags << 16) | seconds: debug, find what costs CPU while idle.
+   Writes a diag dump (WORK:rtw_stall.txt) that closes the CPU histogram
+   since the last dump, leaves out what the flags name for that many
+   seconds, then dumps the histogram of that window and resumes.
+   Flags 0 = a window of normal operation to compare against. */
+#define RTWINFO_Quiet       (RTWINFO_Dummy + 11)
+#define RTWQ_RX             0x0001  /* no bulk IN pending (the link may drop) */
+#define RTWQ_REGS           0x0002  /* no periodic register access (DIG, PHY counters) */
+#define RTWQ_MOVE           0x0004  /* first move the RX buffers to a new allocation */
+#define RTWQ_CROSS          0x0008  /* with RTWQ_MOVE: across a 64 KB boundary on purpose */
+#define RTWQ_DUMP           0x8000  /* only write a dump now, start no window */
+
 struct RtwRegAccess
 {
     ULONG  ra_Addr;

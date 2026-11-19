@@ -2,11 +2,17 @@
  * RtwReg - debug aid for rtw8822bu.device: read/write chip registers and
  * log the PHY RX counters while parked on a channel.
  *
- * Template: ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N
+ * Template: ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S
  *   RtwReg 0x800 COUNT 64           dump 64 BB/MAC registers from 0x800
  *   RtwReg 0x82c MASK 0xff SET 0x10 masked write, then read back
  *   RtwReg 0x18 RF PATH 1 COUNT 4   RF registers of path B
  *   RtwReg MON 1 SECS 20            park on channel 1, log rx2s lines (RtwLog)
+ *   RtwReg QUIET 10 NORX            10 s without a pending bulk IN, CPU histogram
+ *                                   of that window to WORK:rtw_stall.txt (NOREGS:
+ *                                   no register polling; neither: reference window)
+ *   RtwReg QUIET 10 MOVE            move the RX buffers, then a reference window
+ *   RtwReg QUIET 10 CROSS           the same, but the 16 KB read across a 64 KB boundary
+ *   RtwReg DUMP                     write the CPU histogram since the last dump
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
@@ -50,18 +56,18 @@ static BOOL dummy_copy(APTR to, APTR from, LONG n)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[12] = { 0 };
+    LONG args[18] = { 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0, addr = 0, count = 1, mask = 0, value = 0, i;
     struct MsgPort *port;
     struct IOSana2Req *io;
-    struct TagItem bufman[3], opts[5];
+    struct TagItem bufman[3], opts[6];
     struct RtwRegAccess ra;
     ULONG *buf;
     BOOL rf;
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N", args, NULL)))
+    if(!(rda = ReadArgs("ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S", args, NULL)))
     {
         PrintFault(IoErr(), "RtwReg");
         return RETURN_FAIL;
@@ -120,6 +126,15 @@ int main(void)
                 if(args[11])
                 {
                     opts[n].ti_Tag = RTWINFO_FixIgi; opts[n++].ti_Data = *(LONG *) args[11];
+                }
+                if(args[12] || args[15])
+                {
+                    ULONG f = (args[13] ? RTWQ_RX : 0) | (args[14] ? RTWQ_REGS : 0) | (args[16] ? RTWQ_MOVE : 0) | (args[17] ? RTWQ_MOVE | RTWQ_CROSS : 0);
+                    ULONG secs = args[12] ? *(LONG *) args[12] : 0;
+
+                    if(!args[12])
+                        f = RTWQ_DUMP;
+                    opts[n].ti_Tag = RTWINFO_Quiet; opts[n++].ti_Data = (f << 16) | (secs & 0xffff);
                 }
                 if(args[10])
                 {
