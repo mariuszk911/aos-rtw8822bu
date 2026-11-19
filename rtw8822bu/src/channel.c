@@ -151,9 +151,13 @@ static const UBYTE high_band[15] = { 0x5, 0x5, 0x0, 0x7, 0x7, 0x6, 0x5, 0xff, 0x
 #define RF18_BW_80M         (BIT(10))
 #define RFBE_MASK           (BIT(17) | BIT(16) | BIT(15))
 
+#define RF_SYN_STAT         0xb0
+#define RF_SYN_OK           BIT(17)
+
 static BOOL rtw8822b_set_channel_rf(struct RtwUnit *u, UBYTE channel, UBYTE bw)
 {
     ULONG rf_reg18, rf_reg_be;
+    UWORD tries;
 
     rf_reg18 = rtw_read_rf(u, RF_PATH_A, 0x18, RFREG_MASK);
     rf_reg18 &= ~(RF18_BAND_MASK | RF18_CHANNEL_MASK | RF18_RFSI_MASK | RF18_BW_MASK);
@@ -181,12 +185,34 @@ static BOOL rtw8822b_set_channel_rf(struct RtwUnit *u, UBYTE channel, UBYTE bw)
 
     rtw_write_rf(u, RF_PATH_A, RF_MALSEL, RFBE_MASK, rf_reg_be);
     rtw_write_rf(u, RF_PATH_A, RF_LUTDBG, BIT(18), channel == 144 ? 1 : 0);
+
     rtw_write_rf(u, RF_PATH_A, 0x18, RFREG_MASK, rf_reg18);
     if(u->ru_RfPaths > 1)
         rtw_write_rf(u, RF_PATH_B, 0x18, RFREG_MASK, rf_reg18);
 
     rtw_write_rf(u, RF_PATH_A, RF_XTALX2, BIT(19), 0);
     rtw_write_rf(u, RF_PATH_A, RF_XTALX2, BIT(19), 1);
+
+    /* Not in rtw88: without a pause here about one channel switch in five
+       left the synthesizer off (RF 0xb0 bit 17 clear): the RF stayed in
+       standby (RF 0x00 mode 1) and the PHY received nothing, not even
+       false alarms, until a later switch happened to work. With 1 ms
+       before the next register writes it did not happen in 30 switches.
+       Should it still happen, rewriting RF18 does not help; toggling
+       RF_XTALX2 bit 19 again does. */
+    for(tries = 0; tries < 3; tries++)
+    {
+        psdDelayMS(1);
+        if(rtw_read_rf(u, RF_PATH_A, RF_SYN_STAT, RF_SYN_OK))
+            break;
+        u->ru_SynthRetries++;
+        rtw_write_rf(u, RF_PATH_A, RF_XTALX2, BIT(19), 0);
+        psdDelayMS(1);
+        rtw_write_rf(u, RF_PATH_A, RF_XTALX2, BIT(19), 1);
+    }
+    if(tries == 3 && !rtw_read_rf(u, RF_PATH_A, RF_SYN_STAT, RF_SYN_OK))
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                       "Channel %ld: RF synthesizer did not start.", (ULONG) channel);
     return TRUE;
 }
 
