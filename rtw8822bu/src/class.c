@@ -263,7 +263,7 @@ AROS_UFH0(void, rtwUnitTask)
                 rtw_sta_port_init(u);
                 /* USB RX aggregation: several frames per bulk IN transfer
                    (one per transfer capped us at ~800 frames/s) */
-                rtw_usb_rx_agg(u, RTW_RX_AGG_KB != 0);
+                rtw_usb_rx_agg(u, RTW_RX_AGG_TH != 0);
 #ifndef RTW_NO_RX
                 if(!rtw_rx_start(u))
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");

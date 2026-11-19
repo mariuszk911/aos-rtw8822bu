@@ -360,7 +360,7 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
 #define RTW_RXBUF_SIZE 32768
 #define RTW_DMA_ALIGN  64        /* Emu68/xhci.device cache line */
 /* bytes requested per bulk IN read. With USB RX aggregation a transfer
-   holds frames up to the threshold (RTW_RX_AGG_KB) plus one more frame
+   holds frames up to the threshold (RTW_RX_AGG_TH) plus one more frame
    (at most ~4 KB: 3839-byte A-MSDU + descriptor + PHY status), so the read
    must be at least that. A 32 KB read once loaded the CPU: the buffer was
    unaligned and xhci.device (<= 6.3) bounced and copied every read whole;
@@ -368,8 +368,11 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
 #ifndef RTW_RX_READ
 #define RTW_RX_READ 16384
 #endif
-#ifndef RTW_RX_AGG_KB
-#define RTW_RX_AGG_KB 8          /* rtw88 uses 5 with 32 KB reads; 0 = off */
+/* REG_RXDMA_AGG_PG_TH threshold. Its unit is ~2 KB, measured: 2 ran
+   past a 4 KB read, 8 past a 16 KB one (aggregates of 16.5 KB). 4: ~8 KB
+   + one frame, inside 16 KB. rtw88 uses 5 with 32 KB reads. 0 = off. */
+#ifndef RTW_RX_AGG_TH
+#define RTW_RX_AGG_TH 4
 #endif
 BOOL rtw_check_hw_ready(struct RtwUnit *u, ULONG addr, ULONG mask, ULONG target);
 LONG rtw_usb_write_data(struct RtwUnit *u, UBYTE qsel, UBYTE offset, BOOL ls,
