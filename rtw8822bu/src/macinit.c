@@ -212,10 +212,10 @@ static LONG rtw8822b_mac_init(struct RtwUnit *u)
     rtw_write8(u, REG_BCNDMATIM, WLAN_BCN_DMA_TIME);
     rtw_write8_clr(u, REG_TX_PTCL_CTRL + 1, BIT_SIFS_BK_EN >> 8);
     /* WMAC configuration */
-    rtw_write16(u, REG_RXFLTMAP0, WLAN_RX_FILTER0);
-    rtw_write16(u, REG_RXFLTMAP1, WLAN_RX_FILTER1);
-    rtw_write16(u, REG_RXFLTMAP2, WLAN_RX_FILTER2);
-    rtw_write32(u, REG_RCR, WLAN_RCR_CFG);
+    rtw_write16(u, REG_RXFLTMAP0, RTW_RX_MGMT_MAP);
+    rtw_write16(u, REG_RXFLTMAP1, RTW_RX_CTRL_MAP);
+    rtw_write16(u, REG_RXFLTMAP2, RTW_RX_DATA_MAP);
+    rtw_write32(u, REG_RCR, RTW_RCR_CFG);
     rtw_write8(u, REG_RX_PKT_LIMIT, WLAN_RXPKT_MAX_SZ_512);
     rtw_write8(u, REG_TCR + 2, WLAN_TX_FUNC_CFG2);
     rtw_write8(u, REG_TCR + 1, WLAN_TX_FUNC_CFG1);

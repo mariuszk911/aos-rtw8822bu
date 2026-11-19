@@ -140,8 +140,26 @@ struct RtwFifo
 /* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
    (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
 #define RTW_TX_ASYNC 1
-/* RXFLTMAP1: control frames passed to the host (bit = frame subtype); 0 = none */
+/* What the host gets from the chip. This is a client for ONE network and ONE
+   stack: no routing, no monitor mode, so everything else is dropped in
+   hardware. Every frame passed costs a USB transfer (~330 us in xHCI here).
+   Bit n of a map = frame subtype n.
+   - mgmt (RXFLTMAP0): assoc resp 1, reassoc resp 3, probe resp 5, beacon 8,
+     disassoc 10, auth 11, deauth 12, action 13. Not: requests of other
+     stations (assoc/reassoc/probe req), timing adv, ATIM, action no-ack.
+   - ctrl (RXFLTMAP1): none (ACK/CTS/RTS/BA are the MAC's business; the map
+     reads 0xFFFF after the MAC table is loaded, which sent us one ACK per
+     frame sent, ~500 transfers/s in an upload).
+   - data (RXFLTMAP2): data 0 and QoS data 8. Not: null/CF variants.
+   - multicast (RCR AM): off; broadcast (ARP, DHCP) and unicast stay. Set
+     RTW_RX_MULTICAST to 1 for a stack that needs IPv6 ND, mDNS, IGMP queries. */
+#define RTW_RX_MGMT_MAP 0x3D2A
 #define RTW_RX_CTRL_MAP 0x0000
+#define RTW_RX_DATA_MAP 0x0101
+#ifndef RTW_RX_MULTICAST
+#define RTW_RX_MULTICAST 0
+#endif
+#define RTW_RCR_CFG (RTW_RX_MULTICAST ? WLAN_RCR_CFG : (WLAN_RCR_CFG & ~BIT(2)))
 /* 1 = A-MPDU (AGG_EN) for data frames once the block-ack session is up */
 #define RTW_TX_AMPDU 1
 #define RTW_SAMPLES 16

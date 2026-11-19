@@ -58,18 +58,16 @@ static void write_addr(struct RtwUnit *u, ULONG reg, const UBYTE *a)
         rtw_write8(u, reg + i, a[i]);
 }
 
-/* Data frames are only useful once associated. Without this filter the
-   chip hands us every broadcast/multicast data frame of every network on
-   the channel, one USB transfer each, which can swamp the machine. */
+/* What the host gets (see RTW_RX_*_MAP in rtw.h). Data frames are only
+   useful once associated. Without that the chip hands us every broadcast/
+   multicast data frame of every network on the channel, one USB transfer
+   each, which can swamp the machine. Called after the PHY/MAC tables are
+   loaded: they set all three maps to 0xFFFF. */
 static void data_filter(struct RtwUnit *u, BOOL pass)
 {
-    rtw_write16(u, REG_RXFLTMAP2, pass ? WLAN_RX_FILTER2 : 0);
-    /* Control frames: after the PHY/MAC tables are loaded the map reads
-       0xFFFF, and the chip then hands every ACK of ours (one per frame
-       sent) and every RTS addressed to us to the host as a USB transfer of
-       its own: ~500 transfers/s during an upload, about half of the xHCI
-       task's CPU. The MAC answers and counts them by itself. */
+    rtw_write16(u, REG_RXFLTMAP0, RTW_RX_MGMT_MAP);
     rtw_write16(u, REG_RXFLTMAP1, RTW_RX_CTRL_MAP);
+    rtw_write16(u, REG_RXFLTMAP2, pass ? RTW_RX_DATA_MAP : 0);
 }
 
 /* Our address changed (S2_CONFIGINTERFACE): only the MAC ID register,
