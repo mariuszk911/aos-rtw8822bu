@@ -226,6 +226,8 @@ struct RtwUnit
     /* DIG state (rtw_dm_info) */
     BOOL               ru_DigReady;
     UBYTE              ru_IgiHist[4];
+    UBYTE              ru_ScanIgi[2];   /* scan IGI per band (2.4, 5 GHz) */
+    UBYTE              ru_ScanBand;
     UWORD              ru_FaHist[4];
     UBYTE              ru_IgiBitmap;
     BOOL               ru_Damping;
@@ -359,6 +361,9 @@ void rtw_core_start_cfg(struct RtwUnit *u);
 void  rtw_dig(struct RtwUnit *u);
 void  rtw_dig_max_coverage(struct RtwUnit *u);
 void  rtw_dig_reset(struct RtwUnit *u);
+void  rtw_dig_scan_channel(struct RtwUnit *u, UBYTE channel);
+void  rtw_dig_scan_track(struct RtwUnit *u);
+void  rtw_dig_scan_next(struct RtwUnit *u);
 ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log);
 
 /* power.c */

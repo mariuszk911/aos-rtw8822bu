@@ -92,6 +92,8 @@ static ULONG now_ticks(struct Library *DOSBase)
     return (ULONG) ds.ds_Minute * 60 * TICKS_PER_SECOND + ds.ds_Tick;
 }
 
+#define SCAN_DIG_TICKS (TICKS_PER_SECOND / 10)    /* scan IGI check every ~100 ms */
+
 /* Full passive sweep; results in u->ru_Nets / u->ru_NumNets.
    Blocks the unit task for the whole sweep (~19 s). */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
@@ -120,23 +122,31 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
 
     for(c = 0; c < sizeof(scan_channels) && u->ru_RxRunning; c++)
     {
-        ULONG t0, dwell;
+        ULONG t0, t, t_dig, dwell;
 
         rtw_set_channel(u, scan_channels[c], RTW_CHANNEL_WIDTH_20);
         if(u->ru_RegErrors)
             break;
         /* frames still in flight were received on the previous channel */
         rtw_rx_poll(u);
+        rtw_dig_scan_channel(u, scan_channels[c]);
 
         /* dwell 1 s on 2.4 GHz (500 ms missed weak APs on a busy channel 1),
            250 ms on 5 GHz (beacon interval ~102 ms) */
         dwell = IS_CH_2G_BAND(scan_channels[c]) ? TICKS_PER_SECOND : (TICKS_PER_SECOND / 4);
         t0 = now_ticks(DOSBase);
-        while(now_ticks(DOSBase) - t0 < dwell)
+        t_dig = t0;
+        while((t = now_ticks(DOSBase)) - t0 < dwell)
         {
+            if(t - t_dig >= SCAN_DIG_TICKS)
+            {
+                t_dig = t;
+                rtw_dig_scan_track(u);
+            }
             if(!rtw_rx_poll(u))
                 psdDelayMS(2);
         }
+        rtw_dig_scan_next(u);
     }
 
     u->ru_Scanning = FALSE;

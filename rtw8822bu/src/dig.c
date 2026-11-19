@@ -28,6 +28,7 @@
 #define DIG_CVRG_MAX              0x2a
 #define DIG_CVRG_MID              0x26
 #define DIG_CVRG_MIN              0x1c
+#define DIG_SCAN_MAX              0x3e     /* not rtw88: see rtw_dig_scan_channel() */
 #define DIG_RSSI_GAIN_OFFSET      15
 #define DIG_MIN_8822B             0x1c     /* rtw8822b_hw_spec.dig_min */
 
@@ -65,9 +66,60 @@ static void dig_init(struct RtwUnit *u)
 /* scan: lowest IGI for the widest coverage; afterwards back to the last one */
 void rtw_dig_max_coverage(struct RtwUnit *u)
 {
+    UBYTE now = u->ru_DigReady ? u->ru_IgiHist[0] : DIG_CVRG_MIN;
+
+    /* scan IGI per band: the home channel's band starts a little below
+       where the DIG is now, the other band at the minimum */
+    u->ru_ScanIgi[0] = u->ru_ScanIgi[1] = DIG_CVRG_MIN;
+    u->ru_ScanIgi[IS_CH_2G_BAND(u->ru_Channel) ? 0 : 1] =
+        now >= DIG_CVRG_MIN + 4 ? now - 4 : DIG_CVRG_MIN;
     if(u->ru_IgiFixed)
         return;
     dig_write(u, DIG_CVRG_MIN);
+}
+
+/* Not in rtw88, which scans at DIG_CVRG_MIN: where the band is noisy
+   (2.4 GHz here: 15000 OFDM false alarms a second at 0x1c) the detector
+   then hears almost nothing (6 frames in a 22 s scan). Each channel
+   starts a little below where the last one in the same band ended, and
+   rtw_dig_scan_track() raises the IGI while the false alarms are high. */
+#define SCAN_FA_HIGH       250      /* per check (~100 ms) = DIG_CVRG_FA_TH_EXTRA_HIGH / 2 s */
+#define SCAN_FA_LOW        100      /* = DIG_CVRG_FA_TH_LOW / 2 s */
+void rtw_dig_scan_channel(struct RtwUnit *u, UBYTE channel)
+{
+    UBYTE band = IS_CH_2G_BAND(channel) ? 0 : 1;
+
+    u->ru_ScanBand = band;
+    if(!u->ru_IgiFixed)
+        dig_write(u, u->ru_ScanIgi[band]);
+    rtw_rx_stats(u, FALSE);                    /* count from here */
+}
+
+void rtw_dig_scan_track(struct RtwUnit *u)
+{
+    ULONG fa = rtw_rx_stats(u, FALSE);
+    UBYTE *igi = &u->ru_ScanIgi[u->ru_ScanBand];
+    UBYTE next = *igi;
+
+    if(u->ru_IgiFixed)
+        return;
+    if(fa > SCAN_FA_HIGH)
+        next += 4;
+    else if(fa > SCAN_FA_LOW)
+        next += 2;
+    if(next > DIG_SCAN_MAX)
+        next = DIG_SCAN_MAX;
+    if(next != *igi)
+        dig_write(u, next);
+    *igi = next;
+}
+
+/* the next channel of this band starts 4 below where this one got to */
+void rtw_dig_scan_next(struct RtwUnit *u)
+{
+    UBYTE *igi = &u->ru_ScanIgi[u->ru_ScanBand];
+
+    *igi = *igi >= DIG_CVRG_MIN + 4 ? *igi - 4 : DIG_CVRG_MIN;
 }
 
 void rtw_dig_reset(struct RtwUnit *u)
