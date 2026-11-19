@@ -108,6 +108,22 @@ struct RtwCfg
     UBYTE rc_Pmk[32];
 };
 
+/* RX reordering of a block-ack session (mac80211 ieee80211_sta_manage_reorder_buf):
+   MPDUs held by sequence number until the gaps before them are filled or
+   time out. Slots hold whole MPDUs (A-MSDU up to 3839 bytes + headers). */
+#define RTW_REORDER_SLOT  4096
+#define RTW_REORDER_MAX   64
+struct RtwReorder
+{
+    UWORD  rr_Head;                     /* next sequence number to deliver */
+    UWORD  rr_Size;                     /* window, <= RTW_REORDER_MAX */
+    UWORD  rr_Stored;                   /* MPDUs held */
+    ULONG  rr_BcnMark;                  /* ru_BcnTotal when the oldest one was held */
+    UWORD  rr_Len[RTW_REORDER_MAX];     /* 0 = slot empty */
+    UBYTE  rr_HdrLen[RTW_REORDER_MAX];
+    UBYTE *rr_Buf;                      /* rr_Size * RTW_REORDER_SLOT */
+};
+
 struct RtwFifo
 {
     UWORD rsvd_drv_pg_num, txff_pg_num, rsvd_pg_num, acq_pg_num, rsvd_boundary;
@@ -297,6 +313,12 @@ struct RtwUnit
     UWORD              ru_AutoDelay;    /* backoff in ticks, doubled per attempt */
 
     struct Task       *ru_GUITask;      /* settings window process (gui.c) */
+
+    /* RX block-ack reordering per TID (rx.c) */
+    struct RtwReorder *ru_Reorder[8];
+    ULONG              ru_BcnTotal;     /* our AP's beacons, never reset */
+    ULONG              ru_RxReorderOld; /* MPDUs before the window (late retries) */
+    ULONG              ru_RxReorderTimeout; /* gaps given up on */
 };
 
 /* error codes used by the chip layer */
@@ -451,6 +473,8 @@ ULONG rtw_rx_poll(struct RtwUnit *u);
 void  rtw_rx_reset_seq(struct RtwUnit *u);
 void  rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable);
 void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
+BOOL  rtw_rx_reorder_start(struct RtwUnit *u, UBYTE tid, UWORD size, UWORD ssn);
+void  rtw_rx_reorder_stop(struct RtwUnit *u, UBYTE tid, BOOL deliver);
 
 /* dev.c */
 struct RtwDevBase *rtw_dev_create(struct RtwBase *nh);

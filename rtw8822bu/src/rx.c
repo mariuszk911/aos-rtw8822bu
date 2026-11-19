@@ -133,57 +133,17 @@ static void rx_msdu(struct RtwUnit *u, const UBYTE *da, const UBYTE *sa, UBYTE *
     rtw_rx_deliver(u, eth, plen + ETH_HLEN);
 }
 
-static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted)
+/* One MPDU that passed the checks of rtw_rx_data(), in sequence order:
+   replay check, then its MSDU(s) to the readers. hdr is writable (the
+   RX buffer or a reorder slot); hdrlen covers the QoS/HT control. */
+static void rx_mpdu(struct RtwUnit *u, UBYTE *hdr, ULONG len, ULONG hdrlen)
 {
-    UBYTE fc0 = hdr[0], fc1 = hdr[1], subtype = fc0 >> 4;
-    BOOL qos = (subtype & 0x8) != 0;
+    UBYTE fc1 = hdr[1];
+    BOOL qos = ((hdr[0] >> 4) & 0x8) != 0;
+    ULONG idx = qos ? (hdr[24] & 0xf) : 16, plen, tail = 0;
     UBYTE da[6], sa[6];
     UBYTE *p;
-    ULONG hdrlen, plen, idx, tail = 0;
-    UWORD seqctrl;
 
-    if(subtype & 0x4)                         /* null / CF frames carry no data */
-        return;
-    if((fc1 & (FC1_TODS | FC1_FROMDS)) != FC1_FROMDS)
-        return;
-    if(!u->ru_Associated || memcmp(hdr + 10, u->ru_Bssid, 6))
-        return;
-    /* addr1 = DA: ours, or group addressed */
-    if(!(hdr[4] & 1) && memcmp(hdr + 4, u->ru_CurAddr, 6))
-        return;
-    /* our own broadcasts relayed back by the AP */
-    if((hdr[4] & 1) && !memcmp(hdr + 16, u->ru_CurAddr, 6))
-        return;
-
-    hdrlen = 24;
-    if(qos)
-    {
-        hdrlen += 2;
-        if(fc1 & FC1_ORDER)
-            hdrlen += 4;                      /* HT control */
-    }
-    if(len < hdrlen + 4)
-    {
-        u->ru_Stats.BadData++;
-        return;
-    }
-
-    /* duplicates: retransmission with the same sequence control */
-    seqctrl = hdr[22] | ((UWORD) hdr[23] << 8);
-    idx = qos ? (hdr[24] & 0xf) : 16;
-    if((fc1 & FC1_RETRY) && u->ru_RxSeq[idx] == seqctrl)
-    {
-        u->ru_RxDup++;
-        return;
-    }
-    u->ru_RxSeq[idx] = seqctrl;
-
-    /* no fragment reassembly yet */
-    if((fc1 & FC1_MOREFRAG) || (seqctrl & 0xf))
-    {
-        u->ru_RxFrag++;
-        return;
-    }
     if(fc1 & FC1_PROTECTED)
     {
         /* decrypted by the hardware: the CCMP header follows the 802.11
@@ -192,19 +152,10 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
         UBYTE pn[6], *last;
         int i;
 
-        if(!decrypted)
-        {
-            u->ru_RxUndecrypted++;
-            return;
-        }
-        if(len < hdrlen + 8 + 8 + 4 || !(iv[3] & 0x20))
-        {
-            u->ru_Stats.BadData++;
-            return;
-        }
         pn[0] = iv[0]; pn[1] = iv[1];
         pn[2] = iv[4]; pn[3] = iv[5]; pn[4] = iv[6]; pn[5] = iv[7];
-        /* replay protection: PN must grow, per group key / pairwise TID */
+        /* replay protection: PN must grow, per group key / pairwise TID.
+           After reordering, so a late block-ack retry is not a "replay" */
         last = u->ru_RxPn[(hdr[4] & 1) ? RX_PN_GROUP : idx];
         for(i = 5; i >= 0 && pn[i] == last[i]; i--)
             ;
@@ -216,12 +167,6 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
         CopyMem(pn, last, 6);
         hdrlen += 8;
         tail = 8;
-    }
-    else if(u->ru_Wpa && u->ru_TxKey)
-    {
-        /* keys are installed: unprotected data is not accepted any more */
-        u->ru_RxUndecrypted++;
-        return;
     }
 
     p = hdr + hdrlen;
@@ -273,6 +218,234 @@ static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted
     CopyMem(hdr + 4, da, 6);
     CopyMem(hdr + 16, sa, 6);
     rx_msdu(u, da, sa, p, plen);
+}
+
+/* ------------------------------------------------------------------ */
+/* Block-ack reordering                                                */
+
+/* a before b, modulo 4096 (ieee80211_sn_less) */
+static BOOL sn_less(UWORD a, UWORD b)
+{
+    return ((a - b) & 0xfff) > 0x800;
+}
+
+BOOL rtw_rx_reorder_start(struct RtwUnit *u, UBYTE tid, UWORD size, UWORD ssn)
+{
+    struct RtwReorder *r;
+
+    rtw_rx_reorder_stop(u, tid, TRUE);
+    if(!size || size > RTW_REORDER_MAX)
+        size = RTW_REORDER_MAX;
+    if(!(r = AllocVec(sizeof(*r), MEMF_PUBLIC|MEMF_CLEAR)))
+        return FALSE;
+    if(!(r->rr_Buf = AllocVec((ULONG) size * RTW_REORDER_SLOT, MEMF_PUBLIC)))
+    {
+        FreeVec(r);
+        return FALSE;
+    }
+    r->rr_Size = size;
+    r->rr_Head = ssn & 0xfff;
+    u->ru_Reorder[tid] = r;
+    return TRUE;
+}
+
+/* deliver: hand what is held to the readers (DELBA), else drop it (leave) */
+void rtw_rx_reorder_stop(struct RtwUnit *u, UBYTE tid, BOOL deliver)
+{
+    struct RtwReorder *r = u->ru_Reorder[tid & 7];
+    UWORD i, slot;
+
+    if(!r)
+        return;
+    u->ru_Reorder[tid & 7] = NULL;
+    for(i = 0; deliver && r->rr_Stored && i < r->rr_Size; i++)
+    {
+        slot = (r->rr_Head + i) % r->rr_Size;
+        if(r->rr_Len[slot])
+        {
+            r->rr_Stored--;
+            rx_mpdu(u, r->rr_Buf + (ULONG) slot * RTW_REORDER_SLOT, r->rr_Len[slot], r->rr_HdrLen[slot]);
+        }
+    }
+    FreeVec(r->rr_Buf);
+    FreeVec(r);
+}
+
+/* deliver the held MPDUs from the head on, up to the first gap */
+static void reorder_release_ready(struct RtwUnit *u, struct RtwReorder *r)
+{
+    UWORD slot;
+
+    while(r->rr_Stored && r->rr_Len[slot = r->rr_Head % r->rr_Size])
+    {
+        ULONG len = r->rr_Len[slot];
+
+        r->rr_Len[slot] = 0;
+        r->rr_Stored--;
+        r->rr_Head = (r->rr_Head + 1) & 0xfff;
+        rx_mpdu(u, r->rr_Buf + (ULONG) slot * RTW_REORDER_SLOT, len, r->rr_HdrLen[slot]);
+    }
+}
+
+/* move the head to sn, delivering what is held before it (gaps skipped) */
+static void reorder_release_to(struct RtwUnit *u, struct RtwReorder *r, UWORD sn)
+{
+    while(sn_less(r->rr_Head, sn))
+    {
+        UWORD slot = r->rr_Head % r->rr_Size;
+        ULONG len = r->rr_Len[slot];
+
+        r->rr_Head = (r->rr_Head + 1) & 0xfff;
+        if(len)
+        {
+            r->rr_Len[slot] = 0;
+            r->rr_Stored--;
+            rx_mpdu(u, r->rr_Buf + (ULONG) slot * RTW_REORDER_SLOT, len, r->rr_HdrLen[slot]);
+        }
+    }
+}
+
+/* An MPDU of a block-ack session: delivered in order, held for the
+   frames before it, or dropped (old, duplicate, too long to hold). */
+static void reorder_mpdu(struct RtwUnit *u, struct RtwReorder *r, UBYTE *hdr, ULONG len,
+                         ULONG hdrlen, UWORD sn)
+{
+    UWORD slot;
+
+    if(sn_less(sn, r->rr_Head))
+    {
+        u->ru_RxReorderOld++;                 /* already delivered or given up */
+        return;
+    }
+    /* beyond the window: move it so sn is its last slot */
+    if(!sn_less(sn, (r->rr_Head + r->rr_Size) & 0xfff))
+        reorder_release_to(u, r, (sn - r->rr_Size + 1) & 0xfff);
+
+    if(sn == r->rr_Head && !r->rr_Stored)
+    {
+        /* the usual case: in order, nothing held */
+        r->rr_Head = (r->rr_Head + 1) & 0xfff;
+        rx_mpdu(u, hdr, len, hdrlen);
+        return;
+    }
+    slot = sn % r->rr_Size;
+    if(len > RTW_REORDER_SLOT)
+    {
+        u->ru_Stats.BadData++;
+        return;
+    }
+    if(r->rr_Len[slot])
+    {
+        u->ru_RxDup++;
+        return;
+    }
+    CopyMem(hdr, r->rr_Buf + (ULONG) slot * RTW_REORDER_SLOT, len);
+    r->rr_Len[slot] = len;
+    r->rr_HdrLen[slot] = hdrlen;
+    if(!r->rr_Stored++)
+        r->rr_BcnMark = u->ru_BcnTotal;
+    reorder_release_ready(u, r);
+}
+
+/* Gaps the AP gave up on (retry limit, no BAR seen here): after two of
+   its beacons (~200 ms; mac80211 waits 100 ms) deliver what is held. */
+static void reorder_timeouts(struct RtwUnit *u)
+{
+    UBYTE tid;
+
+    for(tid = 0; tid < 8; tid++)
+    {
+        struct RtwReorder *r = u->ru_Reorder[tid];
+
+        if(!r || !r->rr_Stored || u->ru_BcnTotal - r->rr_BcnMark < 2)
+            continue;
+        while(r->rr_Stored && !r->rr_Len[r->rr_Head % r->rr_Size])
+            r->rr_Head = (r->rr_Head + 1) & 0xfff;
+        u->ru_RxReorderTimeout++;
+        reorder_release_ready(u, r);
+        r->rr_BcnMark = u->ru_BcnTotal;
+    }
+}
+
+static void rtw_rx_data(struct RtwUnit *u, UBYTE *hdr, ULONG len, BOOL decrypted)
+{
+    UBYTE fc0 = hdr[0], fc1 = hdr[1], subtype = fc0 >> 4;
+    BOOL qos = (subtype & 0x8) != 0;
+    ULONG hdrlen, idx;
+    UWORD seqctrl;
+    struct RtwReorder *r;
+
+    if(subtype & 0x4)                         /* null / CF frames carry no data */
+        return;
+    if((fc1 & (FC1_TODS | FC1_FROMDS)) != FC1_FROMDS)
+        return;
+    if(!u->ru_Associated || memcmp(hdr + 10, u->ru_Bssid, 6))
+        return;
+    /* addr1 = DA: ours, or group addressed */
+    if(!(hdr[4] & 1) && memcmp(hdr + 4, u->ru_CurAddr, 6))
+        return;
+    /* our own broadcasts relayed back by the AP */
+    if((hdr[4] & 1) && !memcmp(hdr + 16, u->ru_CurAddr, 6))
+        return;
+
+    hdrlen = 24;
+    if(qos)
+    {
+        hdrlen += 2;
+        if(fc1 & FC1_ORDER)
+            hdrlen += 4;                      /* HT control */
+    }
+    if(len < hdrlen + 4)
+    {
+        u->ru_Stats.BadData++;
+        return;
+    }
+
+    /* duplicates: retransmission with the same sequence control */
+    seqctrl = hdr[22] | ((UWORD) hdr[23] << 8);
+    idx = qos ? (hdr[24] & 0xf) : 16;
+    if((fc1 & FC1_RETRY) && u->ru_RxSeq[idx] == seqctrl)
+    {
+        u->ru_RxDup++;
+        return;
+    }
+    u->ru_RxSeq[idx] = seqctrl;
+
+    /* no fragment reassembly yet */
+    if((fc1 & FC1_MOREFRAG) || (seqctrl & 0xf))
+    {
+        u->ru_RxFrag++;
+        return;
+    }
+    if(fc1 & FC1_PROTECTED)
+    {
+        const UBYTE *iv = hdr + hdrlen;
+
+        if(!decrypted)
+        {
+            u->ru_RxUndecrypted++;
+            return;
+        }
+        if(len < hdrlen + 8 + 8 + 4 || !(iv[3] & 0x20))
+        {
+            u->ru_Stats.BadData++;
+            return;
+        }
+    }
+    else if(u->ru_Wpa && u->ru_TxKey)
+    {
+        /* keys are installed: unprotected data is not accepted any more */
+        u->ru_RxUndecrypted++;
+        return;
+    }
+
+    /* unicast QoS data of a TID with a block-ack session: in sequence */
+    if(qos && !(hdr[4] & 1) && idx < 8 && (r = u->ru_Reorder[idx]))
+    {
+        reorder_mpdu(u, r, hdr, len, hdrlen, seqctrl >> 4);
+        return;
+    }
+    rx_mpdu(u, hdr, len, hdrlen);
 }
 
 static void rtw_rx_frame(struct RtwUnit *u, UBYTE *hdr, ULONG len, LONG dbm, BOOL decrypted)
@@ -481,5 +654,7 @@ ULONG rtw_rx_poll(struct RtwUnit *u)
     while((pp = (struct PsdPipe *) GetMsg(u->ru_TaskMsgPort)))
         if(rtw_rx_complete(u, pp))
             n++;
+    if(n)
+        reorder_timeouts(u);
     return n;
 }

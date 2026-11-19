@@ -231,6 +231,10 @@ static void send_addba_response(struct RtwUnit *u, const UBYTE *req)
             size = 64;
         param = (param & 0x003c) | BIT(1) | (size << 6);   /* TID kept, immediate, no A-MSDU */
     }
+    /* reordering for the session; without the memory, decline */
+    if(accept && !rtw_rx_reorder_start(u, (param >> 2) & 7, param >> 6,
+                                       (UWORD) ((req[7] | (req[8] << 8)) >> 4)))
+        accept = FALSE;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "ADDBA request for TID %ld (window %ld): %s.",
                    (ULONG) ((param >> 2) & 0xf), (ULONG) ((req[3] | (req[4] << 8)) >> 6),
                    accept ? (STRPTR) "accepted" : (STRPTR) "declined");
@@ -286,7 +290,13 @@ static void ba_action(struct RtwUnit *u, const UBYTE *body, ULONG blen)
 
         case 2:                                        /* DELBA */
             /* parameter set: bit 11 initiator, bits 12-15 TID. The AP
-               ending our TX session is the recipient: initiator = 0 */
+               ending its own TX session (our RX one): initiator = 1 */
+            if(blen >= 6 && (body[3] & 0x08))
+            {
+                rtw_rx_reorder_stop(u, (body[3] >> 4) & 7, TRUE);
+                break;
+            }
+            /* the AP ending our TX session is the recipient: initiator = 0 */
             if(blen >= 6 && ((body[3] >> 4) & 0xf) == 0 && !(body[3] & 0x08) &&
                u->ru_BaState == BA_ON)
             {
@@ -388,7 +398,10 @@ void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
 
         case 0x8:                                      /* beacon */
             if(u->ru_Associated)
+            {
                 u->ru_BcnSeen++;
+                u->ru_BcnTotal++;
+            }
             if(u->ru_Associated && dbm > -128)
             {
                 /* running average for S2_GETSIGNALQUALITY */
@@ -563,6 +576,11 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
         send_deauth(u, 3);                             /* STA is leaving */
     u->ru_Associated = FALSE;
     u->ru_JoinState = STA_IDLE;
+    {
+        UBYTE tid;
+        for(tid = 0; tid < 8; tid++)
+            rtw_rx_reorder_stop(u, tid, FALSE);
+    }
     rtw_wpa_reset(u);
     u->ru_PortOpen = FALSE;
     if(was)

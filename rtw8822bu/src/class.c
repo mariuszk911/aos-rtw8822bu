@@ -210,6 +210,8 @@ static void rtwUnitCleanup(struct RtwUnit *u)
         u->ru_RxBuf[i] = NULL;
         u->ru_RxPending[i] = FALSE;
     }
+    for(i = 0; i < 8; i++)
+        rtw_rx_reorder_stop(u, i, FALSE);
     if(u->ru_EP0Pipe)     { psdFreePipe(u->ru_EP0Pipe); u->ru_EP0Pipe = NULL; }
     if(u->ru_TaskMsgPort) { DeleteMsgPort(u->ru_TaskMsgPort); u->ru_TaskMsgPort = NULL; }
     if(u->ru_CtrlBuf)     { FreeVec(u->ru_CtrlBuf); u->ru_CtrlBuf = NULL; }
