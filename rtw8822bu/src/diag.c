@@ -29,6 +29,9 @@
 #define RTW_DIAG_FILE       "WORK:rtw_stall.txt"
 #define RTW_DIAG_MAX_DUMPS  15
 #define SAMPLE_US           10000
+#ifndef RTW_DIAG_SAMPLER
+#define RTW_DIAG_SAMPLER    1       /* the CPU sampler task; 0 = off */
+#endif
 
 extern struct ExecBase *SysBase;
 
@@ -103,6 +106,16 @@ void rtw_diag_start(struct RtwUnit *u)
 {
     u->ru_SampStop = FALSE;
     u->ru_SampTotal = 0;
+    if(!RTW_DIAG_SAMPLER)
+    {
+        u->ru_SampTask = NULL;
+        u->ru_DiagDumps = 0;
+        u->ru_DiagTicks = 0;
+        u->ru_RxDeadTicks = 0;
+        u->ru_WdLastE = 0;
+        u->ru_WdPrevXfers = u->ru_RxXfers;
+        return;
+    }
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     u->ru_DiagDumps = 0;
     u->ru_DiagTicks = 0;
@@ -138,14 +151,15 @@ static void put(BPTR fh, struct RtwUnit *u, const char *fmt, ...)
 
     psdSafeRawDoFmt(buf, sizeof(buf), (STRPTR) fmt, *(((ULONG *) &fmt) + 1), *(((ULONG *) &fmt) + 2),
                     *(((ULONG *) &fmt) + 3), *(((ULONG *) &fmt) + 4), *(((ULONG *) &fmt) + 5),
-                    *(((ULONG *) &fmt) + 6), *(((ULONG *) &fmt) + 7), *(((ULONG *) &fmt) + 8));
+                    *(((ULONG *) &fmt) + 6), *(((ULONG *) &fmt) + 7), *(((ULONG *) &fmt) + 8),
+                    *(((ULONG *) &fmt) + 9), *(((ULONG *) &fmt) + 10));
     len = strlen(buf);
     Write(fh, buf, len);
 }
 
 void rtw_diag_dump(struct RtwUnit *u, const char *why)
 {
-    struct Library *DOSBase;
+    struct Library *dos;
     struct DateStamp ds;
     struct RtwSamp samp[RTW_SAMPLES];
     ULONG total, i;
@@ -163,8 +177,9 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
     u->ru_SampTotal = 0;
     Permit();
 
-    if(!(DOSBase = OpenLibrary("dos.library", 39)))
+    if(!(dos = OpenLibrary("dos.library", 39)))
         return;
+    DOSBase = (void *) dos;               /* the global one: put() calls Write() through it */
     if((fh = Open((STRPTR) RTW_DIAG_FILE, MODE_READWRITE)))
     {
         Seek(fh, 0, OFFSET_END);
@@ -178,7 +193,7 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
         put(fh, u, "cpu samples (every 10 ms, first task on the ready list): %ld\n", total);
         for(i = 0; i < RTW_SAMPLES; i++)
             if(samp[i].n)
-                put(fh, u, "  %3ld%%  pri %3ld  %s\n", total ? samp[i].n * 100 / total : 0,
+                put(fh, u, "  %3ld pct  pri %3ld  %s\n", total ? samp[i].n * 100 / total : 0,
                     (ULONG) (LONG) samp[i].pri, (ULONG) samp[i].name);
         if(u->ru_ChipUp && !u->ru_RegErrors)
             put(fh, u, "regs: CR %08lx TXDMA_STATUS %08lx FIFOPAGE %08lx %08lx %08lx %08lx %08lx "
@@ -197,7 +212,8 @@ void rtw_diag_dump(struct RtwUnit *u, const char *why)
         }
         Close(fh);
     }
-    CloseLibrary(DOSBase);
+    DOSBase = NULL;
+    CloseLibrary(dos);
 }
 
 /* from the watchdog tick: what makes a dump necessary */
