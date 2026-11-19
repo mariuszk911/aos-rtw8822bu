@@ -625,6 +625,24 @@ void rtw_sta_watchdog(struct RtwUnit *u)
             }
         }
     }
+    /* send path timing while frames go out (own budget of lines) */
+    if(u->ru_TxCmdN && u->ru_EFreq && u->ru_TxLogged < 60)
+    {
+        ULONG n = u->ru_TxCmdN, k = u->ru_EFreq / 1000;     /* ticks per ms */
+
+        u->ru_TxLogged++;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                       "tx: %ld frames in %ld s, %ld transfers; avg per frame: cmd_write %ld us, "
+                       "psdSendPipe %ld us per transfer; slot waits %ld (avg %ld us); async %ld, failed %ld",
+                       n, (ULONG) RTW_WATCHDOG_SECS, u->ru_TxSubmits - u->ru_TxLogN,
+                       (u->ru_TxCmdT / n) * 1000 / k,
+                       (u->ru_TxSendT / (u->ru_TxSubmits - u->ru_TxLogN ? u->ru_TxSubmits - u->ru_TxLogN : 1)) * 1000 / k,
+                       u->ru_TxWaitN,
+                       u->ru_TxWaitN ? (u->ru_TxWaitT / u->ru_TxWaitN) * 1000 / k : 0,
+                       u->ru_TxAsync, u->ru_TxErrs);
+        u->ru_TxLogN = u->ru_TxSubmits;
+        u->ru_TxCmdN = u->ru_TxCmdT = u->ru_TxSendT = u->ru_TxWaitT = u->ru_TxWaitN = 0;
+    }
     /* gain control from the false-alarm counters, linked or not */
     if(!u->ru_Scanning && u->ru_ChipUp)
         rtw_dig(u);

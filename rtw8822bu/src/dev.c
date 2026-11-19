@@ -686,7 +686,15 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
         case CMD_WRITE:
         case S2_MULTICAST:
         case S2_BROADCAST:
-            cmd_write(u, io);
+            {
+                ULONG c0 = rtw_eclock(u);
+
+                u->ru_TxBatchOK = TRUE;         /* may wait in a slot for more frames */
+                cmd_write(u, io);
+                u->ru_TxBatchOK = FALSE;
+                u->ru_TxCmdT += rtw_eclock(u) - c0;
+                u->ru_TxCmdN++;
+            }
             break;
 
         case CMD_FLUSH:

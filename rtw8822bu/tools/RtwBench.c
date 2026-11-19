@@ -6,8 +6,10 @@
  * nice to the rest of the system: it sleeps in Wait(), never busy-polls,
  * and runs at priority -1.
  *
- * Template: PEER/A,FROM/K,MODE/K,SECS/K/N,SIZE/K/N,RATE/K/N,PORT/K/N,COUNT/K/N,DEVICE/K,UNIT/K/N
+ * Template: PEER/A,FROM/K,MODE/K,SECS/K/N,SIZE/K/N,RATE/K/N,PORT/K/N,COUNT/K/N,DEVICE/K,UNIT/K/N,DEPTH/K/N,PRI/K/N
  *   RtwBench 192.168.1.10 FROM 192.168.1.50            all three tests
+ *   ... MODE UP DEPTH 8 PRI 10   upload with 8 writes in flight from a priority 10 task
+ *                           (Roadshow's sana2 pump runs at 10, above the driver's 5); default PRI is -1
  *   RtwBench 192.168.1.10 FROM ... MODE UP SECS 10 SIZE 1400   upload blast
  *   RtwBench 192.168.1.10 FROM ... MODE DOWN SECS 10 RATE 20000 download at 20 Mbit/s
  *   RtwBench 192.168.1.10 FROM ... MODE ECHO COUNT 100    round-trip times
@@ -41,6 +43,12 @@ const char version[] __attribute__((used)) = "$VER: RtwBench 0.1 (19.11.2026)";
 static UBYTE rxbufs[NRX][BUFSZ];
 static UBYTE arpbuf[64];
 static UBYTE txbuf[BUFSZ];
+#define MAXDEPTH 16
+static UBYTE txbufs[MAXDEPTH][BUFSZ];
+static struct MsgPort *txport;
+static struct IOSana2Req *txio[MAXDEPTH];
+static BOOL txpend[MAXDEPTH];
+static ULONG depth = 1;
 
 static struct MsgPort *rport, *tport;
 static struct timerequest *treq;
@@ -377,14 +385,52 @@ static void test_up(ULONG secs, ULONG size)
     dgram('D', 0, 0x5000 + secs, paylen);
     memset(txbuf + IPUDP + HDR, 0x55, paylen - HDR);
     t0 = now_us();
-    while(now_us() - t0 < secs * 1000000UL)
+    if(depth <= 1)
     {
-        put32(txbuf + IPUDP + 8, sent);
-        if(!send_dgram(paylen))
-            break;
-        sent++;
-        if(!(sent & 15) && !pump(0, NULL))
-            break;
+        while(now_us() - t0 < secs * 1000000UL)
+        {
+            put32(txbuf + IPUDP + 8, sent);
+            if(!send_dgram(paylen))
+                break;
+            sent++;
+            if(!(sent & 15) && !pump(0, NULL))
+                break;
+        }
+    } else {
+        /* several writes in flight, as a stack that pipelines would do */
+        ULONG k = 0;
+
+        for(i = 0; i < depth; i++)
+            CopyMem(txbuf, txbufs[i], IPUDP + paylen);
+        while(now_us() - t0 < secs * 1000000UL)
+        {
+            struct IOSana2Req *w = txio[k];
+
+            if(txpend[k])
+            {
+                WaitIO((struct IORequest *) w);
+                txpend[k] = FALSE;
+            }
+            put32(txbufs[k] + IPUDP + 8, sent);
+            w->ios2_Req.io_Command = CMD_WRITE;
+            w->ios2_Req.io_Flags = 0;
+            w->ios2_PacketType = 0x0800;
+            CopyMem(peermac, w->ios2_DstAddr, 6);
+            w->ios2_Data = txbufs[k];
+            w->ios2_DataLength = IPUDP + paylen;
+            SendIO((struct IORequest *) w);
+            txpend[k] = TRUE;
+            sent++;
+            k = (k + 1) % depth;
+            if(!(sent & 15) && !pump(0, NULL))
+                break;
+        }
+        for(i = 0; i < depth; i++)
+            if(txpend[i])
+            {
+                WaitIO((struct IORequest *) txio[i]);
+                txpend[i] = FALSE;
+            }
     }
     t1 = now_us();
     rx_res = FALSE;
@@ -449,7 +495,7 @@ static void test_down(ULONG secs, ULONG size, ULONG rate)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[10] = { 0 };
+    LONG args[12] = { 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0, secs = 8, size = 1400, rate = 20000, count = 50;
     struct TagItem bufman[3];
@@ -458,7 +504,7 @@ int main(void)
     int rc = RETURN_FAIL;
     UWORD i;
 
-    if(!(rda = ReadArgs("PEER/A,FROM/K,MODE/K,SECS/K/N,SIZE/K/N,RATE/K/N,PORT/K/N,COUNT/K/N,DEVICE/K,UNIT/K/N", args, NULL)))
+    if(!(rda = ReadArgs("PEER/A,FROM/K,MODE/K,SECS/K/N,SIZE/K/N,RATE/K/N,PORT/K/N,COUNT/K/N,DEVICE/K,UNIT/K/N,DEPTH/K/N,PRI/K/N", args, NULL)))
     {
         PrintFault(IoErr(), "RtwBench");
         return RETURN_FAIL;
@@ -493,10 +539,13 @@ int main(void)
     if(args[7]) count = *(LONG *) args[7];
     if(args[8]) devname = (STRPTR) args[8];
     if(args[9]) unit = *(LONG *) args[9];
+    if(args[10]) depth = *(LONG *) args[10];
+    if(depth < 1) depth = 1;
+    if(depth > MAXDEPTH) depth = MAXDEPTH;
     if(secs < 1) secs = 1;
     if(secs > 60) secs = 60;
 
-    SetTaskPri(FindTask(NULL), -1);
+    SetTaskPri(FindTask(NULL), args[11] ? *(LONG *) args[11] : -1);
 
     rport = CreateMsgPort();
     tport = CreateMsgPort();
@@ -560,6 +609,18 @@ int main(void)
     wio->ios2_Req.io_Command = S2_ONLINE;
     DoIO((struct IORequest *) wio);
 
+    if(depth > 1)
+    {
+        if(!(txport = CreateMsgPort()))
+            goto out;
+        for(i = 0; i < depth; i++)
+        {
+            if(!(txio[i] = (struct IOSana2Req *) CreateIORequest(txport, sizeof(*io))))
+                goto out;
+            CopyMem(wio, txio[i], sizeof(*io));
+            txio[i]->ios2_Req.io_Message.mn_ReplyPort = txport;
+        }
+    }
     for(i = 0; i < NRX; i++)
     {
         if(!(rxio[i] = (struct IOSana2Req *) CreateIORequest(rport, sizeof(*io))))
@@ -619,6 +680,11 @@ out:
             WaitIO((struct IORequest *) rxio[i]);
             DeleteIORequest((struct IORequest *) rxio[i]);
         }
+    for(i = 0; i < MAXDEPTH; i++)
+        if(txio[i])
+            DeleteIORequest((struct IORequest *) txio[i]);
+    if(txport)
+        DeleteMsgPort(txport);
     if(wio)
     {
         CloseDevice((struct IORequest *) wio);

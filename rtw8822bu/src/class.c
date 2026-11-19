@@ -8,6 +8,7 @@
 #include "rtw8822bu.h"
 
 #include <devices/timer.h>
+#include <proto/timer.h>
 
 const char rtw_libname[] = MOD_NAME_STRING;
 
@@ -260,6 +261,19 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     if(u->ru_Nets)        { FreeVec(u->ru_Nets); u->ru_Nets = NULL; }
 }
 
+struct Device *TimerBase;
+
+/* E-clock low word (microsecond-ish timing of the send path) */
+ULONG rtw_eclock(struct RtwUnit *u)
+{
+    struct EClockVal ev;
+
+    if(!TimerBase)
+        return 0;
+    u->ru_EFreq = ReadEClock(&ev);
+    return ev.ev_lo;
+}
+
 AROS_UFH0(void, rtwUnitTask)
 {
     AROS_USERFUNC_INIT
@@ -320,6 +334,9 @@ AROS_UFH0(void, rtwUnitTask)
             struct timerequest *tr = tport ? (struct timerequest *) CreateIORequest(tport, sizeof(*tr)) : NULL;
             BOOL timer = tr && !OpenDevice("timer.device", UNIT_VBLANK, (struct IORequest *) tr, 0);
 
+            if(timer)
+                TimerBase = tr->tr_node.io_Device;
+
             if(timer && (tr2 = (struct timerequest *) CreateIORequest(tport, sizeof(*tr2))))
             {
                 tr2->tr_node.io_Device = tr->tr_node.io_Device;
@@ -357,6 +374,8 @@ AROS_UFH0(void, rtwUnitTask)
                 {
                     rtw_dev_process(u, io);
                     busy = TRUE;
+                } else {
+                    rtw_tx_flush(u);        /* nothing queued: what waits in a slot goes out */
                 }
                 while(timer && (tm = GetMsg(tport)))
                 {

@@ -142,6 +142,9 @@ struct RtwTxSlot
     struct PsdPipe *ts_Pipe;
     UBYTE          *ts_Mem, *ts_Buf;            /* ts_Buf: RTW_TXBUF_SIZE, cache-line aligned */
     BOOL            ts_Pending;
+    ULONG           ts_Off;                    /* next frame starts here (8-aligned) */
+    ULONG           ts_Len;                    /* bytes used, without the last padding */
+    UWORD           ts_Num;                    /* frames aggregated in this transfer */
 };
 
 struct RtwUnit
@@ -176,6 +179,11 @@ struct RtwUnit
     UWORD              ru_TxHead;   /* next slot to fill */
     struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
     ULONG              ru_TxAsync, ru_TxWaits, ru_TxErrs; /* sent, had to wait for a slot, failed */
+    /* send path timing (E-clock ticks), since the last "tx:" log line */
+    ULONG              ru_EFreq;
+    ULONG              ru_TxCmdN, ru_TxCmdT, ru_TxSendT, ru_TxWaitT, ru_TxWaitN, ru_TxQueueT;
+    ULONG              ru_TxLogN, ru_TxLogged, ru_TxSubmits;
+    BOOL               ru_TxBatchOK;  /* SANA-II writes may wait in a slot for more frames */
 
     /* firmware image (loaded once from disk) */
     UBYTE             *ru_Fw;
@@ -445,8 +453,10 @@ LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len);
 UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type);
 ULONG rtw_tx_data_max(void);
 LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen);
+ULONG rtw_eclock(struct RtwUnit *u);
 BOOL rtw_tx_complete(struct RtwUnit *u, struct PsdPipe *pp);
 void rtw_tx_stop(struct RtwUnit *u);
+void rtw_tx_flush(struct RtwUnit *u);
 
 /* station.c */
 void rtw_sta_port_init(struct RtwUnit *u);

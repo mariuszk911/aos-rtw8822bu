@@ -92,6 +92,7 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
     ep = qsel_to_ep(u, ti->qsel);
     if(!u->ru_EPOutPipe[ep])
         return RTW_EINVAL;
+    rtw_tx_flush(u);                    /* keep the order with data frames still waiting */
     d = tx_prepare(ti, u->ru_TxBuf, frame, len);
 
     /* the pipe sends a zero-length packet after a multiple of the
@@ -142,49 +143,127 @@ void rtw_tx_stop(struct RtwUnit *u)
 
     u->ru_TxCur = NULL;
     for(i = 0; i < RTW_TX_SLOTS; i++)
-        if(u->ru_TxSlot[i].ts_Pending)
+    {
+        struct RtwTxSlot *ts = &u->ru_TxSlot[i];
+
+        ts->ts_Num = 0;
+        ts->ts_Off = ts->ts_Len = 0;
+        if(ts->ts_Pending)
         {
-            psdAbortPipe(u->ru_TxSlot[i].ts_Pipe);
-            psdWaitPipe(u->ru_TxSlot[i].ts_Pipe);
-            u->ru_TxSlot[i].ts_Pending = FALSE;
+            psdAbortPipe(ts->ts_Pipe);
+            psdWaitPipe(ts->ts_Pipe);
+            ts->ts_Pending = FALSE;
         }
+    }
 }
 
-/* The slot a data frame is built in: the next of the ring, waiting for
-   its last transfer if it is still out. NULL without slots (then the
-   frame goes out synchronously through ru_TxBuf). */
+/* Up to TX_AGG_MAX frames go out in one bulk transfer (rtw_usb_tx_agg_skb,
+   usb_tx_agg_desc_num = 3 for the 8822B): each starts 8-aligned, the first
+   descriptor carries the count (DMA_TXAGG_NUM) and its checksum. */
+#define TX_AGG_MAX    3
+#define TX_FRAME_MAX  1800              /* descriptor + header + SNAP + 1500 payload, with margin */
+
+static BOOL tx_slot_room(const struct RtwTxSlot *ts)
+{
+    return ts->ts_Num < TX_AGG_MAX && ts->ts_Off + TX_FRAME_MAX <= RTW_TXBUF_SIZE;
+}
+
+static UBYTE *tx_base(const struct RtwTxSlot *ts)
+{
+    return ts->ts_Buf + ts->ts_Off;
+}
+
+/* DMA_TXAGG_NUM (byte 31 of the descriptor) and the checksum over the first 32 bytes */
+static void tx_set_agg(UBYTE *d, UBYTE n)
+{
+    UWORD csum = 0;
+    ULONG i;
+
+    d[28] = d[29] = 0;
+    d[31] = n;
+    for(i = 0; i < 32; i += 2)
+        csum ^= (UWORD) d[i] | ((UWORD) d[i + 1] << 8);
+    d[28] = csum;
+    d[29] = csum >> 8;
+}
+
+/* send what the slot holds */
+static void tx_submit_slot(struct RtwUnit *u, struct RtwTxSlot *ts)
+{
+    ULONG s0;
+
+    if(!ts->ts_Num)
+        return;
+    if(ts->ts_Num > 1)
+        tx_set_agg(ts->ts_Buf, (UBYTE) ts->ts_Num);
+    u->ru_TxCur = NULL;
+    u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
+    ts->ts_Pending = TRUE;
+    s0 = rtw_eclock(u);
+    psdSendPipe(ts->ts_Pipe, ts->ts_Buf, ts->ts_Len);
+    u->ru_TxSendT += rtw_eclock(u) - s0;
+    u->ru_TxAsync += ts->ts_Num;
+    u->ru_TxSubmits++;
+    ts->ts_Num = 0;
+    ts->ts_Off = ts->ts_Len = 0;
+}
+
+void rtw_tx_flush(struct RtwUnit *u)
+{
+    if(u->ru_TxCur && u->ru_TxCur->ts_Num)
+        tx_submit_slot(u, u->ru_TxCur);
+}
+
+/* The slot a data frame is built in: the one being filled if it has room,
+   else the next of the ring, waiting for its last transfer if that is
+   still out. NULL without slots (then the frame goes out synchronously
+   through ru_TxBuf). */
 static struct RtwTxSlot *tx_acquire(struct RtwUnit *u)
 {
     struct RtwTxSlot *ts;
 
     if(u->ru_TxCur)
-        return u->ru_TxCur;
+    {
+        if(tx_slot_room(u->ru_TxCur))
+            return u->ru_TxCur;
+        tx_submit_slot(u, u->ru_TxCur);
+    }
     ts = &u->ru_TxSlot[u->ru_TxHead];
     if(!ts->ts_Pipe)
         return NULL;
     if(ts->ts_Pending)
     {
+        ULONG w0 = rtw_eclock(u);
+
         u->ru_TxWaits++;
         psdWaitPipe(ts->ts_Pipe);       /* also takes its message off the port */
         tx_finish(u, ts);
+        u->ru_TxWaitT += rtw_eclock(u) - w0;
+        u->ru_TxWaitN++;
     }
     u->ru_TxCur = ts;
     return ts;
 }
 
-static LONG tx_submit_async(struct RtwUnit *u, struct RtwTxSlot *ts, const struct RtwTxInfo *ti,
-                            const UBYTE *frame, ULONG len)
+/* The frame is built inside the slot: add it, send now or wait for more. */
+static LONG tx_commit(struct RtwUnit *u, struct RtwTxSlot *ts, const struct RtwTxInfo *ti,
+                      const UBYTE *frame, ULONG len, BOOL flush_now)
 {
-    UBYTE *d;
+    UBYTE *base = tx_base(ts), *d;
+    ULONG total = TX_DESC_SIZE + len;
 
-    if(frame < ts->ts_Buf + TX_DESC_SIZE || frame + len > ts->ts_Buf + RTW_TXBUF_SIZE)
+    if(frame < base + TX_DESC_SIZE || frame + len > ts->ts_Buf + RTW_TXBUF_SIZE)
         return RTW_EINVAL;
-    d = tx_prepare(ti, ts->ts_Buf, frame, len);
-    u->ru_TxCur = NULL;
-    u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
-    ts->ts_Pending = TRUE;
-    psdSendPipe(ts->ts_Pipe, d, TX_DESC_SIZE + len);
-    u->ru_TxAsync++;
+    d = tx_prepare(ti, base, frame, len);
+    if(d != base)
+        memmove(base, d, total);        /* shorter header: close up to the slot position */
+    if(ts->ts_Num)
+        tx_set_agg(base, 0);            /* only the first descriptor carries the count */
+    ts->ts_Num++;
+    ts->ts_Len = ts->ts_Off + total;
+    ts->ts_Off = (ts->ts_Len + 7) & ~7UL;
+    if(flush_now || !tx_slot_room(ts))
+        tx_submit_slot(u, ts);
     return RTW_OK;
 }
 
@@ -226,7 +305,7 @@ LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len)
 UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type)
 {
     struct RtwTxSlot *ts = tx_acquire(u);
-    UBYTE *buf = ts ? ts->ts_Buf : u->ru_TxBuf;
+    UBYTE *buf = ts ? tx_base(ts) : u->ru_TxBuf;
 
     return buf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN +
            (type > ETH_DATA_MAX ? SNAP_LEN : 0);
@@ -245,16 +324,13 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     BOOL enc = u->ru_TxKey, qos = u->ru_Qos;
     ULONG hdrlen = qos ? QOS_HDR_LEN : WLAN_HDR_LEN;
     struct RtwTxSlot *ts = tx_acquire(u);
-    UBYTE *buf = ts ? ts->ts_Buf : u->ru_TxBuf;
+    UBYTE *buf = ts ? tx_base(ts) : u->ru_TxBuf;
     UBYTE *body = buf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN;
     UBYTE *f = body - (enc ? CCMP_HDR_LEN : 0) - hdrlen;
     ULONG len = hdrlen + (enc ? CCMP_HDR_LEN : 0) + plen;
 
     if(!u->ru_Associated)
-    {
-        u->ru_TxCur = NULL;
         return RTW_EINVAL;
-    }
 
     memset(f, 0, hdrlen);
     f[0] = qos ? 0x88 : 0x08;             /* (QoS) data; QoS control: TID 0, normal ack */
@@ -319,7 +395,7 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
         memmove(f - 2, f, len);
         f -= 2;
     }
-    if(ts ? tx_submit_async(u, ts, &ti, f, len) : rtw_tx_frame(u, &ti, f, len))
+    if(ts ? tx_commit(u, ts, &ti, f, len, !u->ru_TxBatchOK) : rtw_tx_frame(u, &ti, f, len))
         return RTW_EBUSY;
     u->ru_Stats.PacketsSent++;
     return RTW_OK;
