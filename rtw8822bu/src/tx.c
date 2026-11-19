@@ -167,7 +167,7 @@ void rtw_tx_stop(struct RtwUnit *u)
 /* Up to TX_AGG_MAX frames go out in one bulk transfer (rtw_usb_tx_agg_skb,
    usb_tx_agg_desc_num = 3 for the 8822B): each starts 8-aligned, the first
    descriptor carries the count (DMA_TXAGG_NUM) and its checksum. */
-#define TX_AGG_MAX    1               /* 3 = aggregation like rtw88, but the chip then stops taking bulk OUT within seconds ("nak timeout"); see HANDOFF */
+#define TX_AGG_MAX    1               /* 3 = aggregation like rtw88; off until the TX stall in HANDOFF is understood */
 #define TX_FRAME_MAX  1800              /* descriptor + header + SNAP + 1500 payload, with margin */
 
 static BOOL tx_slot_room(const struct RtwTxSlot *ts)
