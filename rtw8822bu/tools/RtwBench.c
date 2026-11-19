@@ -35,7 +35,7 @@ struct Device *TimerBase;
 
 const char version[] __attribute__((used)) = "$VER: RtwBench 0.1 (19.11.2026)";
 
-#define NRX    8
+#define NRX    32
 #define BUFSZ  1600
 #define HDR    16
 #define IPUDP  28
