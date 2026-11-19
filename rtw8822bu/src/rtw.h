@@ -510,9 +510,21 @@ void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 #define RTW_REORDER_TICK_MS 25
 #endif
 #define RTW_REORDER_TIMEOUT_TICKS 3
-/* unit task priority; Poseidon subtasks default to 5, above applications */
+/* unit task priority. 5 (the Poseidon subtask default, above applications) is
+   needed: at 0 the task shares the CPU with running applications and the
+   round trip grew from ~4 ms to 300 ms - 24 s (RtwBench ECHO) */
+/* One spatial stream: RX on path A only (path B is ~6 dB weaker on the
+   EW-7822ULC and degrades HT reception when combined), HT RX MCS 0-7
+   advertised, TX rates MCS 0-7 (two-stream TX does not work). */
+#ifndef RTW_ONE_STREAM
+#define RTW_ONE_STREAM 0
+#endif
+/* TX rates MCS 0-7 only: two-stream TX does not work on this card. */
+#ifndef RTW_TX_1SS
+#define RTW_TX_1SS 1
+#endif
 #ifndef RTW_TASK_PRI
-#define RTW_TASK_PRI 0
+#define RTW_TASK_PRI 5
 #endif
 BOOL  rtw_rx_reorder_tick(struct RtwUnit *u);
 BOOL  rtw_rx_reorder_pending(struct RtwUnit *u);

@@ -156,7 +156,7 @@ static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
     f[n++] = 0x03 | (6 << 2);                    /* A-MPDU parameters */
     memset(f + n, 0, 16);
     f[n] = 0xff;                                 /* RX MCS 0-7, 8-15 with 2 paths */
-    f[n + 1] = u->ru_RfPaths > 1 && !(u->ru_HtLimit & RTWHT_1SS) ? 0xff : 0x00;
+    f[n + 1] = u->ru_RfPaths > 1 && !RTW_ONE_STREAM && !(u->ru_HtLimit & RTWHT_1SS) ? 0xff : 0x00;
     f[n + 12] = 0x01;                            /* TX MCS set defined */
     n += 16;
     memset(f + n, 0, 2 + 4 + 1);                 /* ext caps, TxBF, ASEL */
@@ -462,7 +462,7 @@ static void send_ra_info(struct RtwUnit *u)
     if(ht)
     {
         /* the AP's RX MCS set, at most as many streams as we have paths */
-        BOOL two = ht[4] != 0 && u->ru_RfPaths > 1;
+        BOOL two = ht[4] != 0 && u->ru_RfPaths > 1 && !RTW_ONE_STREAM && !RTW_TX_1SS;
 
         mask |= ((ULONG) ht[3] << 12) | (two ? (ULONG) ht[4] << 20 : 0);
         if(IS_CH_2G_BAND(u->ru_CurNet.channel))

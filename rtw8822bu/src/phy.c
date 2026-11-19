@@ -435,7 +435,7 @@ LONG rtw_phy_set_param(struct RtwUnit *u)
     UBYTE crystal_cap;
 
     u->ru_AntennaTx = u->ru_RfPaths > 1 ? BB_PATH_AB : BB_PATH_A;
-    u->ru_AntennaRx = u->ru_AntennaTx;
+    u->ru_AntennaRx = RTW_ONE_STREAM ? BB_PATH_A : u->ru_AntennaTx;
 
     if(u->ru_RfeOption != 3 && u->ru_RfeOption != 5)
     {
