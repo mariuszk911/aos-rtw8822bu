@@ -23,8 +23,16 @@ static inline void le32_to(UBYTE *b, ULONG v)
     b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24;
 }
 
+static BOOL reg_dead(const struct RtwUnit *u)
+{
+    return u->ru_RegConsec >= RTW_REG_DEAD_AFTER;
+}
+
 static void rtw_log_regerr(struct RtwUnit *u, const char *op, ULONG addr, LONG ioerr)
 {
+    if(++u->ru_RegConsec == RTW_REG_DEAD_AFTER)
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                       "Device does not answer: register access stopped until it is bound again.");
     if(u->ru_RegErrors++ < 8)
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
@@ -41,7 +49,7 @@ static void rtw_reg_sec(struct RtwUnit *u, ULONG addr, UBYTE firstbyte)
 {
     LONG ioerr;
 
-    if(!(addr <= 0xff || (addr >= 0x1000 && addr <= 0x10ff)))
+    if(!(addr <= 0xff || (addr >= 0x1000 && addr <= 0x10ff)) || reg_dead(u))
         return;
 
     u->ru_CtrlBuf[0] = firstbyte;
@@ -49,6 +57,8 @@ static void rtw_reg_sec(struct RtwUnit *u, ULONG addr, UBYTE firstbyte)
                  RTW_USB_CMD_REQ, RTW_USB_REG_SEC, 0);
     if((ioerr = psdDoPipe(u->ru_EP0Pipe, u->ru_CtrlBuf, 1)))
         rtw_log_regerr(u, "regsec", RTW_USB_REG_SEC, ioerr);
+    else
+        u->ru_RegConsec = 0;
 }
 
 ULONG rtw_read(struct RtwUnit *u, ULONG addr, UWORD len)
@@ -56,6 +66,8 @@ ULONG rtw_read(struct RtwUnit *u, ULONG addr, UWORD len)
     LONG ioerr;
     ULONG val;
 
+    if(reg_dead(u))
+        return 0;
     le32_to(u->ru_CtrlBuf, 0);
     psdPipeSetup(u->ru_EP0Pipe, URTF_IN|URTF_VENDOR|URTF_DEVICE,
                  RTW_USB_CMD_REQ, (UWORD) addr, 0);
@@ -64,6 +76,7 @@ ULONG rtw_read(struct RtwUnit *u, ULONG addr, UWORD len)
         rtw_log_regerr(u, "read", addr, ioerr);
         return 0;
     }
+    u->ru_RegConsec = 0;
     val = le32_from(u->ru_CtrlBuf);
     switch(len)
     {
@@ -109,6 +122,8 @@ LONG rtw_usb_write_data(struct RtwUnit *u, UBYTE qsel, UBYTE offset, BOOL ls,
 
     if(size + TX_DESC_SIZE > RTW_TXBUF_SIZE || !u->ru_EPOutPipe[0])
         return RTW_EINVAL;
+    if(reg_dead(u))
+        return RTW_EBUSY;
 
     memset(d, 0, TX_DESC_SIZE);
     w0 = (size & 0xffff) | ((ULONG) offset << 16) | (ls ? BIT(26) : 0);
@@ -141,6 +156,8 @@ void rtw_write(struct RtwUnit *u, ULONG addr, ULONG val, UWORD len)
 {
     LONG ioerr;
 
+    if(reg_dead(u))
+        return;
     le32_to(u->ru_CtrlBuf, val);
     psdPipeSetup(u->ru_EP0Pipe, URTF_OUT|URTF_VENDOR|URTF_DEVICE,
                  RTW_USB_CMD_REQ, (UWORD) addr, 0);
@@ -149,5 +166,6 @@ void rtw_write(struct RtwUnit *u, ULONG addr, ULONG val, UWORD len)
         rtw_log_regerr(u, "write", addr, ioerr);
         return;
     }
+    u->ru_RegConsec = 0;
     rtw_reg_sec(u, addr, (UBYTE) val);
 }

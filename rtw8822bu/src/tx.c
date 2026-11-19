@@ -92,6 +92,9 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
     ep = qsel_to_ep(u, ti->qsel);
     if(!u->ru_EPOutPipe[ep])
         return RTW_EINVAL;
+    if(u->ru_TxFailRun >= 2 && u->ru_EFreq &&
+       rtw_eclock(u) - u->ru_TxBlockT0 < u->ru_EFreq * RTW_TX_BLOCK_SECS)
+        return RTW_EBUSY;               /* the chip is not taking data: do not queue NAK timeouts */
     rtw_tx_flush(u);                    /* keep the order with data frames still waiting */
     d = tx_prepare(ti, u->ru_TxBuf, frame, len);
 
@@ -99,11 +102,14 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
        max packet size (URB_ZERO_PACKET in rtw88) */
     if((ioerr = psdDoPipe(u->ru_EPOutPipe[ep], d, TX_DESC_SIZE + len)))
     {
+        if(++u->ru_TxFailRun >= 2)
+            u->ru_TxBlockT0 = rtw_eclock(u);
         u->ru_Stats.Overruns++;
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Bulk OUT %ld failed: %s (%ld)",
                        (ULONG) ep, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         return RTW_EBUSY;
     }
+    u->ru_TxFailRun = 0;
     return RTW_OK;
 }
 

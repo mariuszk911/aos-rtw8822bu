@@ -157,7 +157,7 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
             psdSetAttrs(PGA_PIPE, u->ru_EPOutPipe[u->ru_NumOut],
                         PPA_NoZeroPktTerm, FALSE,
                         PPA_NakTimeout, TRUE,
-                        PPA_NakTimeoutTime, 5000,
+                        PPA_NakTimeoutTime, 1000,
                         TAG_END);
             u->ru_NumOut++;
         }
@@ -174,7 +174,7 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                 psdSetAttrs(PGA_PIPE, ts->ts_Pipe,
                             PPA_NoZeroPktTerm, FALSE,
                             PPA_NakTimeout, TRUE,
-                            PPA_NakTimeoutTime, 5000,
+                            PPA_NakTimeoutTime, 1000,
                             TAG_END);
                 if(!(ts->ts_Mem = AllocVec(RTW_TXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC | MEMF_CLEAR)))
                 {
@@ -559,6 +559,8 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
     u->ru_VendorID = vendid;
     u->ru_ProductID = prodid;
     u->ru_RegErrors = 0;
+    u->ru_RegConsec = 0;
+    u->ru_TxFailRun = 0;
     u->ru_Channel = 0;
     u->ru_H2CBox = 0;
     u->ru_H2CSeq = 0;

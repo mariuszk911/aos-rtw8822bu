@@ -153,6 +153,13 @@ struct RtwFifo
    - data (RXFLTMAP2): data 0 and QoS data 8. Not: null/CF variants.
    - multicast (RCR AM): off; broadcast (ARP, DHCP) and unicast stay. Set
      RTW_RX_MULTICAST to 1 for a stack that needs IPv6 ND, mDNS, IGMP queries. */
+/* A device that stops answering must not tie the unit task up (and Poseidon, which waits for it
+   when the class is released): after this many failed register accesses in a row all further
+   ones are skipped; after two failed bulk OUT writes the next RTW_TX_BLOCK_SECS seconds of
+   writes are refused at once instead of each waiting for its own NAK timeout. */
+#define RTW_REG_DEAD_AFTER 4
+#define RTW_TX_BLOCK_SECS  3
+
 #define RTW_RX_MGMT_MAP 0x3D2A
 #define RTW_RX_CTRL_MAP 0x0000
 #define RTW_RX_DATA_MAP 0x0101
@@ -235,6 +242,8 @@ struct RtwUnit
     UWORD              ru_VendorID;
     UWORD              ru_ProductID;
     ULONG              ru_RegErrors;
+    ULONG              ru_RegConsec;      /* consecutive failed register accesses */
+    ULONG              ru_TxFailRun, ru_TxBlockT0;   /* consecutive failed bulk OUT writes, E-clock of the last */
 
     /* chip info */
     ULONG              ru_ChipVersion;  /* REG_SYS_CFG1 */
