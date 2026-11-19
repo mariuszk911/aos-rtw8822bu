@@ -191,7 +191,8 @@ struct RtwUnit
 
     /* receive path (rx.c) */
     struct PsdPipe    *ru_RxPipe[RTW_RX_XFERS];
-    UBYTE             *ru_RxBuf[RTW_RX_XFERS];  /* RTW_RXBUF_SIZE bytes each */
+    UBYTE             *ru_RxBuf[RTW_RX_XFERS];  /* RTW_RXBUF_SIZE bytes each, 64-byte aligned */
+    UBYTE             *ru_RxMem[RTW_RX_XFERS];  /* the allocations behind them */
     BOOL               ru_RxPending[RTW_RX_XFERS];
     BOOL               ru_RxRunning;
     UWORD              ru_RxErrRun;     /* consecutive bulk IN errors */
@@ -335,11 +336,18 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
 /* hal_usb.c */
 #define RTW_TXBUF_SIZE 8192
 #define RTW_RXBUF_SIZE 32768
-/* bytes requested per bulk IN read: one frame (+ descriptor and PHY status)
-   always fits without RX aggregation; a pending 32 KB read made Poseidon's
-   xHCI driver load the CPU */
+#define RTW_DMA_ALIGN  64        /* Emu68/xhci.device cache line */
+/* bytes requested per bulk IN read. With USB RX aggregation a transfer
+   holds frames up to the threshold (RTW_RX_AGG_KB) plus one more frame
+   (at most ~4 KB: 3839-byte A-MSDU + descriptor + PHY status), so the read
+   must be at least that. A 32 KB read once loaded the CPU: the buffer was
+   unaligned and xhci.device (<= 6.3) bounced and copied every read whole;
+   the buffers are cache-line aligned now. Must be a multiple of 64. */
 #ifndef RTW_RX_READ
-#define RTW_RX_READ 4096
+#define RTW_RX_READ 16384
+#endif
+#ifndef RTW_RX_AGG_KB
+#define RTW_RX_AGG_KB 8          /* rtw88 uses 5 with 32 KB reads; 0 = off */
 #endif
 BOOL rtw_check_hw_ready(struct RtwUnit *u, ULONG addr, ULONG mask, ULONG target);
 LONG rtw_usb_write_data(struct RtwUnit *u, UBYTE qsel, UBYTE offset, BOOL ls,

@@ -37,7 +37,9 @@ static inline ULONG le32(const UBYTE *p)
 
 void rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable)
 {
-    UBYTE size = enable ? 0x5 : 0x0, timeout = enable ? 0x20 : 0x1;
+    /* size: threshold in KB (a transfer of 2 KB + a 1.5 KB frame ran past
+       a 4 KB read on hardware); timeout 0x20 as rtw88 */
+    UBYTE size = enable ? RTW_RX_AGG_KB : 0x0, timeout = enable ? 0x20 : 0x1;
 
     rtw_write8_set(u, REG_TXDMA_PQ_MAP, BIT_RXDMA_AGG_EN);
     rtw_write8_clr(u, REG_RXDMA_AGG_PG_TH + 3, BIT(7));

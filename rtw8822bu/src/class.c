@@ -177,8 +177,13 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                             PPA_NakTimeout, FALSE,
                             PPA_AllowRuntPackets, TRUE,
                             TAG_END);
-                if(!(u->ru_RxBuf[i] = AllocVec(RTW_RXBUF_SIZE, MEMF_PUBLIC)))
+                /* on a 64-byte cache line: xhci.device (emu68) then DMAs
+                   straight into it; up to 6.3 it copied every read into
+                   an unaligned buffer through a bounce buffer, whole */
+                if(!(u->ru_RxMem[i] = AllocVec(RTW_RXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC)))
                     return FALSE;
+                u->ru_RxBuf[i] = (UBYTE *) (((ULONG) u->ru_RxMem[i] + RTW_DMA_ALIGN - 1) &
+                                            ~(ULONG) (RTW_DMA_ALIGN - 1));
             }
         }
         if(!u->ru_NumOut)
@@ -201,7 +206,8 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     for(i = 0; i < RTW_RX_XFERS; i++)
     {
         if(u->ru_RxPipe[i])   { psdFreePipe(u->ru_RxPipe[i]); u->ru_RxPipe[i] = NULL; }
-        if(u->ru_RxBuf[i])    { FreeVec(u->ru_RxBuf[i]); u->ru_RxBuf[i] = NULL; }
+        if(u->ru_RxMem[i])    { FreeVec(u->ru_RxMem[i]); u->ru_RxMem[i] = NULL; }
+        u->ru_RxBuf[i] = NULL;
         u->ru_RxPending[i] = FALSE;
     }
     if(u->ru_EP0Pipe)     { psdFreePipe(u->ru_EP0Pipe); u->ru_EP0Pipe = NULL; }
@@ -253,11 +259,9 @@ AROS_UFH0(void, rtwUnitTask)
             if(u->ru_ChipUp)
             {
                 rtw_sta_port_init(u);
-                                /* USB RX aggregation stays off (chip default) until it has
-                   been tested on its own; build with -DRTW_RX_AGG to try */
-#ifdef RTW_RX_AGG
-                rtw_usb_rx_agg(u, TRUE);
-#endif
+                /* USB RX aggregation: several frames per bulk IN transfer
+                   (one per transfer capped us at ~800 frames/s) */
+                rtw_usb_rx_agg(u, RTW_RX_AGG_KB != 0);
 #ifndef RTW_NO_RX
                 if(!rtw_rx_start(u))
                     psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Receive path not started.");
