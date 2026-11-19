@@ -196,6 +196,7 @@ struct RtwUnit
     BOOL               ru_RxRunning;
     UWORD              ru_RxErrRun;     /* consecutive bulk IN errors */
     ULONG              ru_RxXfers, ru_RxFrames, ru_RxC2H, ru_RxBad, ru_RxCrc;
+    ULONG              ru_PwrSum[2], ru_PwrCnt; /* OFDM RX power per path (rx2s log) */
     ULONG              ru_SynthRetries; /* RF_XTALX2 toggles redone (RF 0xb0 bit 17) */
     ULONG              ru_RxDup, ru_RxFrag, ru_RxProtected;
     ULONG              ru_RxShort;      /* transfers ending in a zero descriptor */
@@ -220,6 +221,7 @@ struct RtwUnit
     BOOL               ru_Qos;          /* WMM association: QoS data frames */
     BOOL               ru_Ht;           /* HT (802.11n) association */
     UBYTE              ru_PhyLog;       /* watchdog ticks left with RX counter logging */
+    UBYTE              ru_IgiFixed;     /* debug: DIG off, IGI held at this value */
     ULONG              ru_WdFrames;     /* ru_RxFrames at the last tick */
     /* DIG state (rtw_dm_info) */
     BOOL               ru_DigReady;

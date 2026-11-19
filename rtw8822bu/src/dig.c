@@ -65,6 +65,8 @@ static void dig_init(struct RtwUnit *u)
 /* scan: lowest IGI for the widest coverage; afterwards back to the last one */
 void rtw_dig_max_coverage(struct RtwUnit *u)
 {
+    if(u->ru_IgiFixed)
+        return;
     dig_write(u, DIG_CVRG_MIN);
 }
 
@@ -72,7 +74,7 @@ void rtw_dig_reset(struct RtwUnit *u)
 {
     if(!u->ru_DigReady)
         dig_init(u);
-    dig_write(u, u->ru_IgiHist[0]);
+    dig_write(u, u->ru_IgiFixed ? u->ru_IgiFixed : u->ru_IgiHist[0]);
 }
 
 /* Read and clear the PHY/MAC receive counters; returns the false alarms
@@ -91,16 +93,19 @@ ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log)
         rtw_write32(u, REG_RXERR_RPT, (ULONG) RXERR_RX_FULL_DROP << 28);
         drop = rtw_read32(u, REG_RXERR_RPT) & 0xfffff;
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                       "rx2s: igi %02lx fa %ld/%ld ok/err cck %ld/%ld ofdm %ld/%ld ht %ld/%ld fulldrop %ld usb %ld bcn %ld | dup %ld replay %ld undec %ld crc %ld deliv %ld unclaimed %ld",
+                       "rx2s: igi %02lx fa %ld/%ld ok/err cck %ld/%ld ofdm %ld/%ld ht %ld/%ld fulldrop %ld usb %ld bcn %ld pwr A/B %ld/%ld (%ld) syn %ld | dup %ld replay %ld undec %ld crc %ld deliv %ld unclaimed %ld",
                        (ULONG) u->ru_IgiHist[0], fa_cck, fa_ofdm,
                        cck & 0xffff, cck >> 16, ofdm & 0xffff, ofdm >> 16, ht & 0xffff, ht >> 16,
-                       drop, frames, (ULONG) u->ru_BcnSeen, u->ru_RxDup, u->ru_RxReplays,
+                       drop, frames, (ULONG) u->ru_BcnSeen,
+                       u->ru_PwrCnt ? u->ru_PwrSum[0] / u->ru_PwrCnt : 0,
+                       u->ru_PwrCnt ? u->ru_PwrSum[1] / u->ru_PwrCnt : 0, u->ru_PwrCnt, u->ru_SynthRetries, u->ru_RxDup, u->ru_RxReplays,
                        u->ru_RxUndecrypted, u->ru_RxCrc, u->ru_Stats.PacketsReceived,
                        u->ru_Stats.UnknownTypesReceived);
         rtw_write32(u, REG_RXERR_RPT, ((ULONG) RXERR_RX_FULL_DROP << 28) | RXERR_RPT_RST);
         rtw_write32(u, REG_RXERR_RPT, (ULONG) RXERR_RX_FULL_DROP << 28);
     }
     u->ru_WdFrames = u->ru_RxFrames;
+    u->ru_PwrSum[0] = u->ru_PwrSum[1] = u->ru_PwrCnt = 0;
 
     /* reset the counters */
     rtw_write32_set(u, 0x9a4, BIT(17));
@@ -173,6 +178,11 @@ void rtw_dig(struct RtwUnit *u)
     u->ru_PreMinRssi = u->ru_MinRssi;
     u->ru_MinRssi = linked ? (UBYTE) clamp_ul((ULONG) ((LONG) u->ru_CurNet.dbm + 100 > 0 ?
                                                        (LONG) u->ru_CurNet.dbm + 100 : 0), 0, 100) : 0;
+    if(u->ru_IgiFixed)
+    {
+        u->ru_IgiHist[0] = u->ru_IgiFixed;
+        return;
+    }
     if(check_damping(u))
         return;
 

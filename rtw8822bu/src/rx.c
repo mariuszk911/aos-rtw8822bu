@@ -336,7 +336,13 @@ static void rtw_rx_buffer(struct RtwUnit *u, UBYTE *buf, ULONG len)
                 const UBYTE *phy = d + RX_DESC_SZ + shift;
                 LONG a = (LONG) phy[1] - 110, b = (LONG) phy[2] - 110;
                 if((phy[0] & 0xf) == 0)      dbm = a;
-                else if((phy[0] & 0xf) == 1) dbm = a > b ? a : b;
+                else if((phy[0] & 0xf) == 1)
+                {
+                    dbm = a > b ? a : b;
+                    u->ru_PwrSum[0] += phy[1];
+                    u->ru_PwrSum[1] += phy[2];
+                    u->ru_PwrCnt++;
+                }
                 if(dbm < -120) dbm = -120;
             }
             u->ru_RxFrames++;

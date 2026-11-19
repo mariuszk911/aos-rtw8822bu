@@ -43,6 +43,13 @@
    bit 8 = path, bits 7..0 = RF address (20-bit values). */
 #define RTWINFO_RegAccess   (RTWINFO_Dummy + 6)
 #define RTWRA_RF            0x80000000UL
+/* BOOL: run the firmware IQK on the current channel (logged) */
+#define RTWINFO_DoIqk       (RTWINFO_Dummy + 7)
+
+/* ULONG: hold the IGI (initial gain index) at this value, DIG off;
+   0 = normal DIG */
+#define RTWINFO_FixIgi      (RTWINFO_Dummy + 8)
+
 struct RtwRegAccess
 {
     ULONG  ra_Addr;

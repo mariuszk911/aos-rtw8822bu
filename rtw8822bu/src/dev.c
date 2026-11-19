@@ -486,6 +486,17 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
     }
     if((ti = rtw_find_tag(RTWINFO_RegAccess, tags)) && ti->ti_Data && u->ru_ChipUp)
         reg_access(u, (struct RtwRegAccess *) ti->ti_Data);
+    if((ti = rtw_find_tag(RTWINFO_FixIgi, tags)))
+    {
+        u->ru_IgiFixed = (UBYTE) (ti->ti_Data & 0x7f);
+        if(u->ru_IgiFixed && u->ru_ChipUp)
+        {
+            rtw_write32_mask(u, REG_RXIGI_A, 0x7f, u->ru_IgiFixed);
+            rtw_write32_mask(u, REG_RXIGI_B, 0x7f, u->ru_IgiFixed);
+        }
+    }
+    if((ti = rtw_find_tag(RTWINFO_DoIqk, tags)) && ti->ti_Data && u->ru_ChipUp)
+        rtw_do_iqk(u);
     if((ti = rtw_find_tag(RTWINFO_PhyMonitor, tags)) && u->ru_ChipUp)
     {
         UBYTE ch = (UBYTE) (ti->ti_Data >> 16);
