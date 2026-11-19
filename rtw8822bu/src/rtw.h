@@ -308,6 +308,8 @@ struct RtwUnit
     ULONG              ru_RxEmpty;      /* zero-length transfers */
     UWORD              ru_RxEmptyRun;   /* ... in a row */
     ULONG              ru_WdXfers, ru_WdEmpty;
+    ULONG              ru_AggFrames;    /* ru_RxFrames at the last RX aggregation check */
+    BOOL               ru_AggLong;      /* the long RX aggregation timeout is set */
     UWORD              ru_WdTicks, ru_WdLogged;
     UWORD              ru_RxSeq[17];    /* last seq ctrl per TID, [16] = non-QoS */
 
@@ -572,6 +574,7 @@ BOOL  rtw_rx_complete(struct RtwUnit *u, struct PsdPipe *pp);
 ULONG rtw_rx_poll(struct RtwUnit *u);
 void  rtw_rx_reset_seq(struct RtwUnit *u);
 void  rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable);
+void  rtw_usb_rx_agg_dynamic(struct RtwUnit *u);
 void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 /* reorder gap timeout: a gap is given up on after RTW_REORDER_TIMEOUT_TICKS
    ticks (mac80211 waits 100 ms) */

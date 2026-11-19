@@ -35,14 +35,41 @@ static inline ULONG le32(const UBYTE *p)
 /* ------------------------------------------------------------------ */
 /* USB RX aggregation (usb.c rtw_usb_dynamic_rx_agg_v1)                 */
 
+/* Timeout unit ~32 us. 0x20 (~1 ms, rtw88) adds ~0 to a lone frame but closes
+   a transfer between TCP frames that arrive ~0.8 ms apart: ~1.4 frames per
+   transfer, and at ~1200 frames/s the USB stack used the whole CPU (Roadshow
+   download 13.9 Mbit/s). 0x80 (~4 ms): 5 frames per transfer, 19.1 Mbit/s,
+   but +4 ms on every lone frame (ping 3.9 -> 8.0 ms). So the long one is
+   used only while frames come fast (rtw_usb_rx_agg_dynamic). */
+#define RX_AGG_TO_SHORT  0x20
+#define RX_AGG_TO_LONG   0x80
+#define RX_AGG_LONG_ON   600     /* frames per watchdog tick (2 s) */
+#define RX_AGG_LONG_OFF  200
+
 void rtw_usb_rx_agg(struct RtwUnit *u, BOOL enable)
 {
-    /* size: RTW_RX_AGG_TH (unit ~2 KB, see rtw.h); timeout 0x20 as rtw88 */
-    UBYTE size = enable ? RTW_RX_AGG_TH : 0x0, timeout = enable ? 0x20 : 0x1;
+    /* size: RTW_RX_AGG_TH (unit ~2 KB, see rtw.h) */
+    UBYTE size = enable ? RTW_RX_AGG_TH : 0x0, timeout = enable ? RX_AGG_TO_SHORT : 0x1;
 
     rtw_write8_set(u, REG_TXDMA_PQ_MAP, BIT_RXDMA_AGG_EN);
     rtw_write8_clr(u, REG_RXDMA_AGG_PG_TH + 3, BIT(7));
     rtw_write16(u, REG_RXDMA_AGG_PG_TH, (UWORD) size | ((UWORD) timeout << 8));
+    u->ru_AggLong = FALSE;
+    u->ru_AggFrames = u->ru_RxFrames;
+}
+
+/* every watchdog tick: the long timeout under load only (rtw88's
+   dynamic_rx_agg does the same by traffic level) */
+void rtw_usb_rx_agg_dynamic(struct RtwUnit *u)
+{
+    ULONG n = u->ru_RxFrames - u->ru_AggFrames;
+    BOOL want = u->ru_AggLong ? n >= RX_AGG_LONG_OFF : n >= RX_AGG_LONG_ON;
+
+    u->ru_AggFrames = u->ru_RxFrames;
+    if(RTW_RX_AGG_TH == 0 || want == u->ru_AggLong || !u->ru_ChipUp || u->ru_RegErrors)
+        return;
+    rtw_write8(u, REG_RXDMA_AGG_PG_TH + 1, want ? RX_AGG_TO_LONG : RX_AGG_TO_SHORT);
+    u->ru_AggLong = want;
 }
 
 void rtw_rx_reset_seq(struct RtwUnit *u)

@@ -613,6 +613,7 @@ void rtw_sta_watchdog(struct RtwUnit *u)
     rtw_diag_tick(u);
     if(u->ru_QuietTicks && !--u->ru_QuietTicks)
         rtw_quiet_end(u);
+    rtw_usb_rx_agg_dynamic(u);
     /* load check: USB transfers per tick, logged while they are high and
        a few times at start (bring-up aid) */
     {
