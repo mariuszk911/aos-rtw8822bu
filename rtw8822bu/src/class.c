@@ -160,6 +160,38 @@ static BOOL rtwUnitSetup(struct RtwUnit *u)
                         TAG_END);
             u->ru_NumOut++;
         }
+        /* TX slots: pipes on the endpoint data frames use (queue TID 0) */
+        {
+            UWORD i = 0, ep = u->ru_NumOut > 2 ? 2 : 0;
+
+            for(; u->ru_NumOut && i < RTW_TX_SLOTS; i++)
+            {
+                struct RtwTxSlot *ts = &u->ru_TxSlot[i];
+
+                if(!(ts->ts_Pipe = psdAllocPipe(u->ru_Device, u->ru_TaskMsgPort, u->ru_EPOut[ep])))
+                    break;
+                psdSetAttrs(PGA_PIPE, ts->ts_Pipe,
+                            PPA_NoZeroPktTerm, FALSE,
+                            PPA_NakTimeout, TRUE,
+                            PPA_NakTimeoutTime, 5000,
+                            TAG_END);
+                if(!(ts->ts_Mem = AllocVec(RTW_TXBUF_SIZE + RTW_DMA_ALIGN, MEMF_PUBLIC | MEMF_CLEAR)))
+                {
+                    psdFreePipe(ts->ts_Pipe);
+                    ts->ts_Pipe = NULL;
+                    break;
+                }
+                ts->ts_Buf = (UBYTE *) (((ULONG) ts->ts_Mem + RTW_DMA_ALIGN - 1) &
+                                        ~(ULONG) (RTW_DMA_ALIGN - 1));
+            }
+            if(i < RTW_TX_SLOTS && i)            /* all or nothing: no async TX */
+                while(i--)
+                {
+                    psdFreePipe(u->ru_TxSlot[i].ts_Pipe);
+                    FreeVec(u->ru_TxSlot[i].ts_Mem);
+                    memset(&u->ru_TxSlot[i], 0, sizeof(u->ru_TxSlot[i]));
+                }
+        }
         if((u->ru_EPIn = psdFindEndpoint(pif, NULL,
                                          EA_IsIn, TRUE,
                                          EA_TransferType, USEAF_BULK,
@@ -202,6 +234,13 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     for(i = 0; i < 3; i++)
     {
         if(u->ru_EPOutPipe[i]) { psdFreePipe(u->ru_EPOutPipe[i]); u->ru_EPOutPipe[i] = NULL; }
+    }
+    for(i = 0; i < RTW_TX_SLOTS; i++)
+    {
+        if(u->ru_TxSlot[i].ts_Pipe) { psdFreePipe(u->ru_TxSlot[i].ts_Pipe); u->ru_TxSlot[i].ts_Pipe = NULL; }
+        if(u->ru_TxSlot[i].ts_Mem)  { FreeVec(u->ru_TxSlot[i].ts_Mem); u->ru_TxSlot[i].ts_Mem = NULL; }
+        u->ru_TxSlot[i].ts_Buf = NULL;
+        u->ru_TxSlot[i].ts_Pending = FALSE;
     }
     for(i = 0; i < RTW_RX_XFERS; i++)
     {
@@ -374,6 +413,7 @@ AROS_UFH0(void, rtwUnitTask)
 
             if(u->ru_ChipUp && u->ru_Associated)
                 rtw_sta_leave(u, TRUE);
+            rtw_tx_stop(u);
             rtw_rx_stop(u);
 
             /* stop accepting requests, fail what is queued or parked */

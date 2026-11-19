@@ -133,6 +133,17 @@ struct RtwFifo
 
 #define RTW_RX_CARRY_MAX 8192   /* the biggest frame stitched across transfers */
 
+/* Data frames go out asynchronously: a ring of buffers, each with its own
+   pipe on the data endpoint (bulk OUT transfers of one endpoint finish in
+   the order they were sent). */
+#define RTW_TX_SLOTS 4
+struct RtwTxSlot
+{
+    struct PsdPipe *ts_Pipe;
+    UBYTE          *ts_Mem, *ts_Buf;            /* ts_Buf: RTW_TXBUF_SIZE, cache-line aligned */
+    BOOL            ts_Pending;
+};
+
 struct RtwUnit
 {
     struct Unit        ru_Unit;     /* must be first: io_Unit points here */
@@ -160,7 +171,11 @@ struct RtwUnit
     struct PsdEndpoint *ru_EPOut[3];/* bulk OUT endpoints in descriptor order */
     struct PsdPipe    *ru_EPOutPipe[3];
     UBYTE              ru_NumOut;
-    UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes */
+    UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes, management frames (synchronous) */
+    struct RtwTxSlot   ru_TxSlot[RTW_TX_SLOTS];
+    UWORD              ru_TxHead;   /* next slot to fill */
+    struct RtwTxSlot  *ru_TxCur;    /* slot being filled (rtw_tx_data_buf .. rtw_tx_data) */
+    ULONG              ru_TxAsync, ru_TxWaits, ru_TxErrs; /* sent, had to wait for a slot, failed */
 
     /* firmware image (loaded once from disk) */
     UBYTE             *ru_Fw;
@@ -430,6 +445,8 @@ LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len);
 UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type);
 ULONG rtw_tx_data_max(void);
 LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen);
+BOOL rtw_tx_complete(struct RtwUnit *u, struct PsdPipe *pp);
+void rtw_tx_stop(struct RtwUnit *u);
 
 /* station.c */
 void rtw_sta_port_init(struct RtwUnit *u);

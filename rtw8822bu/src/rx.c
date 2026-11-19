@@ -777,7 +777,7 @@ ULONG rtw_rx_poll(struct RtwUnit *u)
     ULONG n = 0;
 
     while((pp = (struct PsdPipe *) GetMsg(u->ru_TaskMsgPort)))
-        if(rtw_rx_complete(u, pp))
+        if(rtw_rx_complete(u, pp) || rtw_tx_complete(u, pp))
             n++;
     return n;
 }

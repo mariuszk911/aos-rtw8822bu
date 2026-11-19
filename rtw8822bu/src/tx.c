@@ -2,7 +2,8 @@
  * Transmit: 48-byte TX descriptor (tx.c rtw_tx_fill_tx_desc,
  * rtw8822b_fill_txdesc_checksum) and the bulk OUT endpoint chosen from the
  * queue select like usb.c rtw_usb_parse() does with rqpn_table_8822b[3].
- * Frames go out synchronously from the unit task.
+ * Management frames go out synchronously from the unit task, data frames
+ * asynchronously through a ring of slots (RTW_TX_SLOTS).
  */
 
 #include "common.h"
@@ -40,21 +41,15 @@ static UBYTE qsel_to_ep(struct RtwUnit *u, UBYTE qsel)
     return ep < u->ru_NumOut ? ep : 0;
 }
 
-LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len)
+/* Descriptor in front of the frame. The frame is already inside buf
+   (the descriptor goes right before it) or is copied to its start.
+   Returns the start of the USB packet. */
+static UBYTE *tx_prepare(const struct RtwTxInfo *ti, UBYTE *buf, const UBYTE *frame, ULONG len)
 {
-    /* frames built inside ru_TxBuf get their descriptor right in front */
-    BOOL inplace = frame >= u->ru_TxBuf + TX_DESC_SIZE && frame < u->ru_TxBuf + RTW_TXBUF_SIZE;
-    UBYTE *d = inplace ? (UBYTE *) frame - TX_DESC_SIZE : u->ru_TxBuf;
+    BOOL inplace = frame >= buf + TX_DESC_SIZE && frame < buf + RTW_TXBUF_SIZE;
+    UBYTE *d = inplace ? (UBYTE *) frame - TX_DESC_SIZE : buf;
     UWORD csum = 0;
     ULONG i;
-    LONG ioerr;
-    UBYTE ep;
-
-    if(d + TX_DESC_SIZE + len > u->ru_TxBuf + RTW_TXBUF_SIZE)
-        return RTW_EINVAL;
-    ep = qsel_to_ep(u, ti->qsel);
-    if(!u->ru_EPOutPipe[ep])
-        return RTW_EINVAL;
 
     memset(d, 0, TX_DESC_SIZE);
     put_le32(d + 0, (len & 0xffff) | ((ULONG) TX_DESC_SIZE << 16) |
@@ -80,6 +75,24 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
 
     if(!inplace)
         CopyMem((APTR) frame, d + TX_DESC_SIZE, len);
+    return d;
+}
+
+/* Synchronous: management frames and what has no slot. */
+LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len)
+{
+    UBYTE *d;
+    LONG ioerr;
+    UBYTE ep;
+
+    if(frame >= u->ru_TxBuf + TX_DESC_SIZE && frame < u->ru_TxBuf + RTW_TXBUF_SIZE
+       ? (UBYTE *) frame - TX_DESC_SIZE + TX_DESC_SIZE + len > u->ru_TxBuf + RTW_TXBUF_SIZE
+       : TX_DESC_SIZE + len > RTW_TXBUF_SIZE)
+        return RTW_EINVAL;
+    ep = qsel_to_ep(u, ti->qsel);
+    if(!u->ru_EPOutPipe[ep])
+        return RTW_EINVAL;
+    d = tx_prepare(ti, u->ru_TxBuf, frame, len);
 
     /* the pipe sends a zero-length packet after a multiple of the
        max packet size (URB_ZERO_PACKET in rtw88) */
@@ -90,6 +103,88 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
                        (ULONG) ep, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         return RTW_EBUSY;
     }
+    return RTW_OK;
+}
+
+/* A finished (or aborted) async transfer. */
+static void tx_finish(struct RtwUnit *u, struct RtwTxSlot *ts)
+{
+    LONG ioerr = psdGetPipeError(ts->ts_Pipe);
+
+    ts->ts_Pending = FALSE;
+    if(ioerr)
+    {
+        u->ru_TxErrs++;
+        u->ru_Stats.Overruns++;
+        if(u->ru_TxErrs <= 4)
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Bulk OUT (async) failed: %s (%ld)",
+                           psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+}
+
+BOOL rtw_tx_complete(struct RtwUnit *u, struct PsdPipe *pp)
+{
+    UWORD i;
+
+    for(i = 0; i < RTW_TX_SLOTS; i++)
+        if(u->ru_TxSlot[i].ts_Pipe == pp)
+        {
+            if(u->ru_TxSlot[i].ts_Pending)
+                tx_finish(u, &u->ru_TxSlot[i]);
+            return TRUE;
+        }
+    return FALSE;
+}
+
+void rtw_tx_stop(struct RtwUnit *u)
+{
+    UWORD i;
+
+    u->ru_TxCur = NULL;
+    for(i = 0; i < RTW_TX_SLOTS; i++)
+        if(u->ru_TxSlot[i].ts_Pending)
+        {
+            psdAbortPipe(u->ru_TxSlot[i].ts_Pipe);
+            psdWaitPipe(u->ru_TxSlot[i].ts_Pipe);
+            u->ru_TxSlot[i].ts_Pending = FALSE;
+        }
+}
+
+/* The slot a data frame is built in: the next of the ring, waiting for
+   its last transfer if it is still out. NULL without slots (then the
+   frame goes out synchronously through ru_TxBuf). */
+static struct RtwTxSlot *tx_acquire(struct RtwUnit *u)
+{
+    struct RtwTxSlot *ts;
+
+    if(u->ru_TxCur)
+        return u->ru_TxCur;
+    ts = &u->ru_TxSlot[u->ru_TxHead];
+    if(!ts->ts_Pipe)
+        return NULL;
+    if(ts->ts_Pending)
+    {
+        u->ru_TxWaits++;
+        psdWaitPipe(ts->ts_Pipe);       /* also takes its message off the port */
+        tx_finish(u, ts);
+    }
+    u->ru_TxCur = ts;
+    return ts;
+}
+
+static LONG tx_submit_async(struct RtwUnit *u, struct RtwTxSlot *ts, const struct RtwTxInfo *ti,
+                            const UBYTE *frame, ULONG len)
+{
+    UBYTE *d;
+
+    if(frame < ts->ts_Buf + TX_DESC_SIZE || frame + len > ts->ts_Buf + RTW_TXBUF_SIZE)
+        return RTW_EINVAL;
+    d = tx_prepare(ti, ts->ts_Buf, frame, len);
+    u->ru_TxCur = NULL;
+    u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
+    ts->ts_Pending = TRUE;
+    psdSendPipe(ts->ts_Pipe, d, TX_DESC_SIZE + len);
+    u->ru_TxAsync++;
     return RTW_OK;
 }
 
@@ -130,7 +225,10 @@ LONG rtw_tx_mgmt(struct RtwUnit *u, const UBYTE *frame, ULONG len)
    Where the caller copies the payload of an Ethernet frame with this type: */
 UBYTE *rtw_tx_data_buf(struct RtwUnit *u, UWORD type)
 {
-    return u->ru_TxBuf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN +
+    struct RtwTxSlot *ts = tx_acquire(u);
+    UBYTE *buf = ts ? ts->ts_Buf : u->ru_TxBuf;
+
+    return buf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN +
            (type > ETH_DATA_MAX ? SNAP_LEN : 0);
 }
 
@@ -146,12 +244,17 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     struct RtwTxInfo ti;
     BOOL enc = u->ru_TxKey, qos = u->ru_Qos;
     ULONG hdrlen = qos ? QOS_HDR_LEN : WLAN_HDR_LEN;
-    UBYTE *body = u->ru_TxBuf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN;
+    struct RtwTxSlot *ts = tx_acquire(u);
+    UBYTE *buf = ts ? ts->ts_Buf : u->ru_TxBuf;
+    UBYTE *body = buf + TX_DESC_SIZE + QOS_HDR_LEN + CCMP_HDR_LEN;
     UBYTE *f = body - (enc ? CCMP_HDR_LEN : 0) - hdrlen;
     ULONG len = hdrlen + (enc ? CCMP_HDR_LEN : 0) + plen;
 
     if(!u->ru_Associated)
+    {
+        u->ru_TxCur = NULL;
         return RTW_EINVAL;
+    }
 
     memset(f, 0, hdrlen);
     f[0] = qos ? 0x88 : 0x08;             /* (QoS) data; QoS control: TID 0, normal ack */
@@ -211,12 +314,12 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
        on hardware with SPE_RPT alone; not requested until that is solved */
     /* without QoS control the descriptor would start 2 bytes off a 4-byte
        boundary; keep the USB buffer aligned as it always was */
-    if((ULONG) (f - u->ru_TxBuf) & 3)
+    if((ULONG) (f - buf) & 3)
     {
         memmove(f - 2, f, len);
         f -= 2;
     }
-    if(rtw_tx_frame(u, &ti, f, len))
+    if(ts ? tx_submit_async(u, ts, &ti, f, len) : rtw_tx_frame(u, &ti, f, len))
         return RTW_EBUSY;
     u->ru_Stats.PacketsSent++;
     return RTW_OK;

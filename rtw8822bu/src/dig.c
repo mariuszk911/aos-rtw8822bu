@@ -156,10 +156,11 @@ ULONG rtw_rx_stats(struct RtwUnit *u, BOOL log)
                        u->ru_ApRates[0], u->ru_ApRates[1], u->ru_ApRates[2], u->ru_ApRates[3],
                        u->ru_ApRates[4], (ULONG) u->ru_ApRateMax);
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                       "rx2s reorder: late %ld timeouts %ld longest hold %ld ms | frames stitched %ld bad desc %ld (totals, not reset)",
+                       "rx2s reorder: late %ld timeouts %ld longest hold %ld ms | frames stitched %ld bad desc %ld | tx async %ld waited %ld failed %ld (totals, not reset)",
                        u->ru_RxReorderOld, u->ru_RxReorderTimeout,
                        u->ru_RxReorderHoldMax * RTW_REORDER_TICK_MS,
-                       u->ru_RxStitched, u->ru_RxBadDesc);
+                       u->ru_RxStitched, u->ru_RxBadDesc,
+                       u->ru_TxAsync, u->ru_TxWaits, u->ru_TxErrs);
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
                        "rx2s frames: mgmt %ld ctrl %ld data-to-us %ld data-group %ld data-others %ld null %ld short %ld",
                        u->ru_RxCls[0], u->ru_RxCls[1], u->ru_RxCls[2], u->ru_RxCls[3],
