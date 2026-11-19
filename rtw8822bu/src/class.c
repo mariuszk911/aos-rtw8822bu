@@ -134,6 +134,30 @@ UBYTE *rtw_dma_alloc(ULONG len, ULONG dma, APTR *mem, BOOL cross)
     return (UBYTE *) b;
 }
 
+/* Abort a pending transfer and take it back, but wait at most 2 s. On a
+   removed or stuck device xhci.device 6.3 could leave an aborted transfer
+   unanswered for good; waiting for it held the unit task, Poseidon behind
+   it and Intuition behind Poseidon ("mouse moves, nothing can be clicked").
+   FALSE: the transfer is abandoned, the caller must not free its pipe or
+   buffer, and the reply port stays allocated (rtwUnitCleanup). */
+BOOL rtw_pipe_abort(struct RtwUnit *u, struct PsdPipe *pp)
+{
+    UWORD t;
+
+    psdAbortPipe(pp);
+    for(t = 0; t < 200 && !psdCheckPipe(pp); t++)
+        psdDelayMS(10);
+    if(!psdCheckPipe(pp))
+    {
+        u->ru_PipesLost++;
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
+                       "An aborted USB transfer did not come back in 2 s; left behind.");
+        return FALSE;
+    }
+    psdWaitPipe(pp);                /* takes its message off the port */
+    return TRUE;
+}
+
 static BOOL rtwUnitSetup(struct RtwUnit *u)
 {
     if(!(u->ru_CtrlBuf = AllocVec(64, MEMF_PUBLIC|MEMF_CLEAR)))
@@ -267,7 +291,19 @@ static void rtwUnitCleanup(struct RtwUnit *u)
     for(i = 0; i < 8; i++)
         rtw_rx_reorder_stop(u, i, FALSE);
     if(u->ru_EP0Pipe)     { psdFreePipe(u->ru_EP0Pipe); u->ru_EP0Pipe = NULL; }
-    if(u->ru_TaskMsgPort) { DeleteMsgPort(u->ru_TaskMsgPort); u->ru_TaskMsgPort = NULL; }
+    if(u->ru_TaskMsgPort)
+    {
+        if(u->ru_PipesLost)
+        {
+            /* a transfer we gave up on may still be replied to it */
+            Forbid();
+            u->ru_TaskMsgPort->mp_Flags = PA_IGNORE;
+            u->ru_TaskMsgPort->mp_SigTask = NULL;
+            Permit();
+        } else
+            DeleteMsgPort(u->ru_TaskMsgPort);
+        u->ru_TaskMsgPort = NULL;
+    }
     if(u->ru_CtrlBuf)     { FreeVec(u->ru_CtrlBuf); u->ru_CtrlBuf = NULL; }
     if(u->ru_EfuseMap)    { FreeVec(u->ru_EfuseMap); u->ru_EfuseMap = NULL; }
     if(u->ru_TxMem)       { FreeVec(u->ru_TxMem); u->ru_TxMem = NULL; }

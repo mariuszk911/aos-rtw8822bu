@@ -742,8 +742,12 @@ void rtw_rx_stop(struct RtwUnit *u)
         if(u->ru_RxPending[i])
         {
             /* also takes a completed but not yet fetched message off the port */
-            psdAbortPipe(u->ru_RxPipe[i]);
-            psdWaitPipe(u->ru_RxPipe[i]);
+            if(!rtw_pipe_abort(u, u->ru_RxPipe[i]))
+            {
+                u->ru_RxPipe[i] = NULL; /* leaked with its buffer: the device may still write it */
+                u->ru_RxMem[i] = NULL;
+                u->ru_RxBuf[i] = NULL;
+            }
             u->ru_RxPending[i] = FALSE;
         }
     }

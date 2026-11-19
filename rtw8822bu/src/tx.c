@@ -206,8 +206,12 @@ void rtw_tx_stop(struct RtwUnit *u)
         ts->ts_Off = ts->ts_Len = 0;
         if(ts->ts_Pending)
         {
-            psdAbortPipe(ts->ts_Pipe);
-            psdWaitPipe(ts->ts_Pipe);
+            if(!rtw_pipe_abort(u, ts->ts_Pipe))
+            {
+                ts->ts_Pipe = NULL;     /* leaked with its buffer: the device may still read it */
+                ts->ts_Mem = NULL;
+                ts->ts_Buf = NULL;
+            }
             ts->ts_Pending = FALSE;
         }
     }

@@ -225,6 +225,8 @@ struct RtwUnit
     UBYTE              ru_NumOut;
     UBYTE             *ru_TxBuf;    /* RTW_TXBUF_SIZE bytes, management frames (synchronous) */
     APTR               ru_TxMem;    /* the allocation behind it */
+    UWORD              ru_PipesLost; /* aborted transfers that never came back: their
+                                        pipes, buffers and the reply port are leaked */
     struct RtwTxSlot   ru_TxSlot[RTW_TX_SLOTS];
     ULONG              ru_TxHistLen[8], ru_TxHistW0[8], ru_TxHistW1[8], ru_TxHistN;  /* last transfers, for the stall dump */
     /* diag.c: CPU sampler and stall dump */
@@ -465,6 +467,7 @@ void rtw_delay_us(struct RtwUnit *u, ULONG us);
    in the one class start in four (16 KB of 64) that put the buffer there. */
 #define RTW_DMA_BOUNDARY 0x10000
 UBYTE *rtw_dma_alloc(ULONG len, ULONG dma, APTR *mem, BOOL cross);
+BOOL rtw_pipe_abort(struct RtwUnit *u, struct PsdPipe *pp);
 /* bytes requested per bulk IN read. With USB RX aggregation a transfer
    holds frames up to the threshold (RTW_RX_AGG_TH) plus one more frame
    (at most ~4 KB: 3839-byte A-MSDU + descriptor + PHY status), so the read
