@@ -64,6 +64,12 @@ static void write_addr(struct RtwUnit *u, ULONG reg, const UBYTE *a)
 static void data_filter(struct RtwUnit *u, BOOL pass)
 {
     rtw_write16(u, REG_RXFLTMAP2, pass ? WLAN_RX_FILTER2 : 0);
+    /* Control frames: after the PHY/MAC tables are loaded the map reads
+       0xFFFF, and the chip then hands every ACK of ours (one per frame
+       sent) and every RTS addressed to us to the host as a USB transfer of
+       its own: ~500 transfers/s during an upload, about half of the xHCI
+       task's CPU. The MAC answers and counts them by itself. */
+    rtw_write16(u, REG_RXFLTMAP1, RTW_RX_CTRL_MAP);
 }
 
 /* Our address changed (S2_CONFIGINTERFACE): only the MAC ID register,

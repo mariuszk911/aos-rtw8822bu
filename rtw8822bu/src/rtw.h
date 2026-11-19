@@ -140,6 +140,8 @@ struct RtwFifo
 /* 1 = data frames go out through the async slot ring, 0 = synchronous psdDoPipe per frame
    (the async ring stops the chip's bulk OUT under load, see HANDOFF) */
 #define RTW_TX_ASYNC 1
+/* RXFLTMAP1: control frames passed to the host (bit = frame subtype); 0 = none */
+#define RTW_RX_CTRL_MAP 0x0000
 /* 1 = A-MPDU (AGG_EN) for data frames once the block-ack session is up */
 #define RTW_TX_AMPDU 1
 #define RTW_SAMPLES 16
