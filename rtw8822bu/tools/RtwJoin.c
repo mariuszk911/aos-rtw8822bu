@@ -16,7 +16,7 @@
  *                            255 = back to firmware rate adaptation
  *   RtwJoin HTLIMIT 4 MyNet  join without parts of our HT capabilities (debug):
  *                            1 no RX STBC, 2 no short GI, 4 MCS 0-7 only, 8 no HT,
- *                            16 no CCK rates (OFDM only, as Linux)
+ *                            16 no CCK rates (OFDM only, as Linux), 32 decline the AP's ADDBA
  *   RtwJoin LISTEN SECS 10   print frames no one else reads (until Ctrl-C if no SECS)
  *   RtwJoin DHCP             send a DHCPDISCOVER, wait for an offer (TX + RX test)
  *   RtwJoin ARP 10.0.0.1 FROM 10.0.0.9   ARP request, waits for the (unicast) reply

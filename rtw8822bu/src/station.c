@@ -139,8 +139,7 @@ static const UBYTE *net_ht_cap(const struct RtwNet *net)
 
 /* HT capabilities we announce (rtw_init_ht_cap for the 8822B, 20 MHz only):
    SM power save disabled, short GI 20, RX STBC 1 stream, 3839-byte A-MSDU,
-   64 KB A-MPDU / 8 us spacing, MCS 0-15. We never accept a block-ack
-   session, so the AP sends single MPDUs (and maybe A-MSDUs). */
+   64 KB A-MPDU / 8 us spacing, MCS 0-15. */
 static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
 {
     UWORD cap = 0x000c | HT_CAP_SGI_20 | 0x0100;
@@ -212,18 +211,34 @@ static LONG send_assoc_req(struct RtwUnit *u)
     return rtw_tx_mgmt(u, f, n);
 }
 
-/* ADDBA request -> response "declined" (37): no RX reordering here, so
-   the AP keeps sending single MPDUs instead of retrying the request */
-static void send_addba_decline(struct RtwUnit *u, const UBYTE *req)
+/* ADDBA request -> response: accepted (immediate policy, at most 64
+   frames); the MAC answers A-MPDUs with BlockAck by itself, as rtw88
+   relies on. Declining (37), as this driver first did, made AP-2G (and
+   probably other APs) send to us at CCK 1 Mbit/s only: ~92 KB/s at most.
+   No RX reordering yet: a retransmitted subframe arrives late. */
+static void send_addba_response(struct RtwUnit *u, const UBYTE *req)
 {
     UBYTE f[24 + 9];
     ULONG n = mgmt_header(u, f, 0xd);
+    UWORD param = req[3] | (req[4] << 8);
+    BOOL accept = !(u->ru_HtLimit & RTWHT_DECLINE_BA);
 
+    if(accept)
+    {
+        UWORD size = param >> 6;
+
+        if(!size || size > 64)
+            size = 64;
+        param = (param & 0x003c) | BIT(1) | (size << 6);   /* TID kept, immediate, no A-MSDU */
+    }
+    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "ADDBA request for TID %ld (window %ld): %s.",
+                   (ULONG) ((param >> 2) & 0xf), (ULONG) ((req[3] | (req[4] << 8)) >> 6),
+                   accept ? (STRPTR) "accepted" : (STRPTR) "declined");
     f[n++] = 3;                          /* category: block ack */
     f[n++] = 1;                          /* ADDBA response */
     f[n++] = req[2];                     /* dialog token */
-    f[n++] = 37; f[n++] = 0;             /* status: request declined */
-    f[n++] = req[3]; f[n++] = req[4];    /* BA parameter set, as asked */
+    f[n++] = accept ? 0 : 37; f[n++] = 0; /* status: success / request declined */
+    f[n++] = param; f[n++] = param >> 8;
     f[n++] = 0; f[n++] = 0;              /* timeout */
     rtw_tx_mgmt(u, f, n);
 }
@@ -252,7 +267,7 @@ static void ba_action(struct RtwUnit *u, const UBYTE *body, ULONG blen)
     {
         case 0:                                        /* ADDBA request from the AP */
             if(blen >= 9)
-                send_addba_decline(u, body);
+                send_addba_response(u, body);
             break;
 
         case 1:                                        /* ADDBA response to ours */

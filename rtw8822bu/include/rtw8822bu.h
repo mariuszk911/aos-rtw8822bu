@@ -64,6 +64,7 @@
 #define RTWHT_1SS           0x04
 #define RTWHT_OFF           0x08
 #define RTWHT_NO_CCK        0x10    /* OFDM rates only in supported rates (as Linux sends) */
+#define RTWHT_DECLINE_BA    0x20    /* decline the AP's ADDBA (no RX A-MPDU), the old behaviour */
 
 struct RtwRegAccess
 {
