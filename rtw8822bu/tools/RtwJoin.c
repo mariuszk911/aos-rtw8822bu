@@ -24,7 +24,19 @@
 #include <utility/tagitem.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+#include <devices/timer.h>
+#include <proto/timer.h>
 #include <string.h>
+
+struct Device *TimerBase;
+
+/* microseconds since an arbitrary point (timer.device GetSysTime) */
+static ULONG now_us(void)
+{
+    struct timeval tv;
+    GetSysTime(&tv);
+    return tv.tv_secs * 1000000UL + tv.tv_micro;
+}
 
 const char version[] __attribute__((used)) = "$VER: RtwJoin 0.1 (18.11.2026)";
 
@@ -504,9 +516,13 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
     UBYTE *ip = txbuf, *ic = txbuf + 20;
     struct MsgPort *rport;
     struct IOSana2Req *rio, *aio;
-    ULONG i, j, ticks, got = 0, dups = 0, len;
+    ULONG i, j, got = 0, dups = 0, len;
+    ULONG t0, rtt, rtt_min = ~0UL, rtt_max = 0, rtt_sum = 0, rtt_n = 0;
+    struct timerequest *treq = NULL;
+    struct MsgPort *tport = NULL;
     UWORD c;
 
+    memset(replies, 0, sizeof(replies));
     if(count > 250)
         count = 250;
     if(size < 8 || size > 1472)
@@ -517,12 +533,17 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
         PutStr("No ARP reply from the target.\n");
         return;
     }
-    if(!(rport = CreateMsgPort()))
-        return;
+    /* round-trip times: timer.device for GetSysTime() */
+    if((tport = CreateMsgPort()) &&
+       (treq = (struct timerequest *) CreateIORequest(tport, sizeof(*treq))) &&
+       !OpenDevice("timer.device", UNIT_MICROHZ, (struct IORequest *) treq, 0))
+        TimerBase = treq->tr_node.io_Device;
+    if(!TimerBase || !(rport = CreateMsgPort()))
+        goto out;
     if(!(rio = (struct IOSana2Req *) CreateIORequest(rport, sizeof(*rio))))
     {
         DeleteMsgPort(rport);
-        return;
+        goto out;
     }
     CopyMem(io, rio, sizeof(*rio));
     rio->ios2_Req.io_Message.mn_ReplyPort = rport;
@@ -530,7 +551,7 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
     {
         DeleteIORequest((struct IORequest *) rio);
         DeleteMsgPort(rport);
-        return;
+        goto out;
     }
     CopyMem(io, aio, sizeof(*aio));
     aio->ios2_Req.io_Message.mn_ReplyPort = rport;
@@ -557,21 +578,20 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
         CopyMem(mac, io->ios2_DstAddr, 6);
         io->ios2_Data = txbuf;
         io->ios2_DataLength = len;
+        t0 = now_us();
         if(DoIO((struct IORequest *) io))
         {
             Printf("Send %ld failed: error %ld\n", i, (LONG) io->ios2_Req.io_Error);
             continue;
         }
-        /* collect replies for 300 ms; the read stays queued all the time */
-        for(ticks = 0; ticks < TICKS_PER_SECOND * 3 / 10; )
+        /* collect replies for 300 ms; the read stays queued all the time.
+           Busy-polls so the round trip is measured to the microsecond
+           (the driver's task has a higher priority and is not starved) */
+        while(now_us() - t0 < 300000)
         {
             arp_check(io, aio, src);
             if(!CheckIO((struct IORequest *) rio))
-            {
-                Delay(1);
-                ticks++;
                 continue;
-            }
             WaitIO((struct IORequest *) rio);
             if(!rio->ios2_Req.io_Error && rxbuf[9] == 1 && rxbuf[20] == 0 &&
                rxbuf[24] == 0x52 && rxbuf[25] == 0x54 && rxbuf[27] < count)
@@ -579,7 +599,17 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
                 if(replies[rxbuf[27]]++)
                     dups++;
                 else
+                {
                     got++;
+                    if(rxbuf[27] == (UBYTE) i)
+                    {
+                        rtt = now_us() - t0;
+                        rtt_sum += rtt;
+                        rtt_n++;
+                        if(rtt < rtt_min) rtt_min = rtt;
+                        if(rtt > rtt_max) rtt_max = rtt;
+                    }
+                }
             }
             post_read(rio);
         }
@@ -610,6 +640,20 @@ static void ping_test(struct IOSana2Req *io, const UBYTE *src, const UBYTE *targ
     count = i;
     Printf("PING: %ld sent (%ld bytes), %ld answered, %ld duplicate replies, %ld ARP requests answered\n",
            count, size, got, dups, arp_answered);
+    if(rtt_n)
+        Printf("RTT (send -> reply read): min %ld.%03ld ms, avg %ld.%03ld ms, max %ld.%03ld ms\n",
+               rtt_min / 1000, rtt_min % 1000, (rtt_sum / rtt_n) / 1000, (rtt_sum / rtt_n) % 1000,
+               rtt_max / 1000, rtt_max % 1000);
+out:
+    if(TimerBase)
+    {
+        CloseDevice((struct IORequest *) treq);
+        TimerBase = NULL;
+    }
+    if(treq)
+        DeleteIORequest((struct IORequest *) treq);
+    if(tport)
+        DeleteMsgPort(tport);
     for(i = 0; i < count; i++)
         if(replies[i] != 1)
             Printf("  seq %ld: %ld replies\n", i, (ULONG) replies[i]);
