@@ -366,7 +366,10 @@ struct RtwUnit
     UBYTE              ru_BaWait;       /* watchdog ticks left for the response */
     UBYTE              ru_AmpduFactor;  /* TX desc max aggregation number */
     UBYTE              ru_AmpduDensity; /* TX desc minimum MPDU start spacing */
-    UBYTE              ru_PowerLogged;  /* channel of the last TX power log line, 0 = none */
+    UBYTE              ru_PowerLogged;
+    BOOL               ru_LedOn, ru_LedBlinking;    /* led.c */
+    UBYTE              ru_LedCount, ru_LedIdle;
+    ULONG              ru_LedPkts, ru_LedWin;  /* channel of the last TX power log line, 0 = none */
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
@@ -525,6 +528,9 @@ void rtw_fw_do_iqk(struct RtwUnit *u);
 
 /* channel.c */
 void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
+void rtw_led_set(struct RtwUnit *u, BOOL on);
+BOOL rtw_led_active(struct RtwUnit *u);
+void rtw_led_tick(struct RtwUnit *u);
 void rtw_set_channel_wide(struct RtwUnit *u, UBYTE center, UBYTE bw, UBYTE primary_idx);
 
 /* tx.c */

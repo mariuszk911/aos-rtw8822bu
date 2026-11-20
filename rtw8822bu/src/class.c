@@ -368,6 +368,7 @@ AROS_UFH0(void, rtwUnitTask)
             u->ru_TxRate = RTWTR_AUTO;
             if(u->ru_ChipUp)
             {
+                rtw_led_set(u, TRUE);               /* steady on; blinks with traffic (led.c) */
                 rtw_sta_port_init(u);
                 /* USB RX aggregation: several frames per bulk IN transfer
                    (one per transfer capped us at ~800 frames/s) */
@@ -436,6 +437,8 @@ AROS_UFH0(void, rtwUnitTask)
                     {
                         rtick_armed = FALSE;
                         rtw_rx_reorder_tick(u);
+                        if(rtw_led_active(u))
+                            rtw_led_tick(u);
                     } else {
                         rtw_sta_watchdog(u);
                         rtw_cfg_tick(u);
@@ -446,7 +449,7 @@ AROS_UFH0(void, rtwUnitTask)
                     }
                     busy = TRUE;
                 }
-                if(tr2 && !rtick_armed && rtw_rx_reorder_pending(u))
+                if(tr2 && !rtick_armed && (rtw_rx_reorder_pending(u) || rtw_led_active(u)))
                 {
                     tr2->tr_node.io_Command = TR_ADDREQUEST;
                     tr2->tr_time.tv_secs = 0;
@@ -505,7 +508,10 @@ AROS_UFH0(void, rtwUnitTask)
             FreeSignal(port->mp_SigBit);
 
             if(u->ru_ChipUp)
+            {
+                rtw_led_set(u, FALSE);
                 rtw_mac_power_off(u);
+            }
             u->ru_ChipUp = FALSE;
         }
         rtwUnitCleanup(u);
