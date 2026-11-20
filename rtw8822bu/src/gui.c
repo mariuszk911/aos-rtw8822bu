@@ -1,5 +1,5 @@
 /*
- * Settings window (Trident's "Settings" button): a small WiFi manager.
+ * Settings window (the prefs editor's class "Settings" button): a small WiFi manager.
  *
  * Runs as its own process per adapter and talks to the unit only through
  * rtw8822bu.device (SANA-II plus the private tags in rtw8822bu.h), all
@@ -14,10 +14,9 @@
 #include <devices/sana2wireless.h>
 #include <devices/timer.h>
 #include <intuition/intuition.h>
-#include <libraries/mui.h>
 #include <proto/intuition.h>
-#include <proto/muimaster.h>
 #include <clib/alib_protos.h>
+#include "mui_glue.h"
 
 struct IntuitionBase *IntuitionBase;
 
@@ -495,7 +494,7 @@ static const char *join_error(struct IOSana2Req *io)
         return "The network was not found.";
     if(io->ios2_Req.io_Error == S2ERR_OUTOFSERVICE)
         return "The adapter is not present.";
-    return "The join failed, see the Poseidon log.";
+    return "The join failed, see the " RTW_STACK_NAME " log.";
 }
 
 static void cmd_done(struct RtwGui *g)
@@ -677,8 +676,8 @@ static BOOL build_window(struct RtwGui *g)
 
     g->app = ApplicationObject,
         MUIA_Application_Title,       (IPTR) "rtw8822bu",
-        MUIA_Application_Version,     (IPTR) VERSION_STRING,
-        MUIA_Application_Description, (IPTR) "WiFi settings for rtw8822bu.class",
+        MUIA_Application_Version,     (IPTR) rtw_idstring,
+        MUIA_Application_Description, (IPTR) "WiFi settings for " RTW_CLASS_NAME,
         MUIA_Application_Base,        (IPTR) "RTW8822BU",
         SubWindow, (IPTR) (g->win = WindowObject,
             MUIA_Window_ID,    MAKE_ID('R','T','W','G'),
@@ -978,10 +977,8 @@ static void gui_cleanup(struct RtwGui *g)
 
 #undef ps
 
-AROS_UFH0(void, rtwGuiTask)
+static void rtwGuiTask(void)
 {
-    AROS_USERFUNC_INIT
-
     struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
     struct RtwBase *nh = u->ru_Base;
     struct RtwGui *g;
@@ -999,7 +996,7 @@ AROS_UFH0(void, rtwGuiTask)
         {
             if((IntuitionBase = (struct IntuitionBase *) OpenLibrary("intuition.library", 39)))
             {
-                if((g->ps = OpenLibrary("poseidon.library", 4)))
+                if((g->ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
                 {
                     rtw_cfg_read_prefs(g->ps, u->ru_DevIDString, &g->cfg);
 
@@ -1036,7 +1033,7 @@ AROS_UFH0(void, rtwGuiTask)
             }
             CloseLibrary(MUIMasterBase);
         } else {
-            struct Library *ps = OpenLibrary("poseidon.library", 4);
+            struct Library *ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER);
 
             if(ps)
             {
@@ -1053,8 +1050,6 @@ AROS_UFH0(void, rtwGuiTask)
     u->ru_GUITask = NULL;
     nh->rb_Library.lib_OpenCnt--;
     /* exit in Forbid(): the class can't be expunged under our code */
-
-    AROS_USERFUNC_EXIT
 }
 
 /* UCM_OpenBindingCfgWindow / UCM_OpenCfgWindow */
@@ -1073,10 +1068,10 @@ BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u)
         return TRUE;
     }
     Permit();
-    if(!(ps = OpenLibrary("poseidon.library", 4)))
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
         return FALSE;
     Forbid();
-    if(!u->ru_GUITask && (u->ru_GUITask = psdSpawnSubTask("rtw8822bu.class GUI", rtwGuiTask, u)))
+    if(!u->ru_GUITask && (u->ru_GUITask = psdSpawnSubTask(RTW_CLASS_NAME " GUI", rtwGuiTask, u)))
         ok = TRUE;
     Permit();
     CloseLibrary(ps);

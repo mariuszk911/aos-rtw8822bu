@@ -12,12 +12,6 @@ Ported or generated from rtw88 (each file names its sources in its header):
 generated tables and definitions `rtw8822bu/src/tables_8822b.c`, `tables_8822b.h`, `linux_defs.h`,
 `pwrseq_8822b.h`, `reg.h`; the USB ID list in `rtw8822bu/src/class.c`.
 
-## Poseidon SDK class startup code
-
-`rtw8822bu/src/class_startup.c` is a modified copy of the Poseidon SDK's
-`support/os3/class_startup.c`. License: **AROS Public License 1.1** (APL-1.1,
-https://www.aros.org/license.html). The modification removes the weak default hooks.
-
 ## SANA-II and device headers (`rtw8822bu/include/devices/`)
 
 - `sana2.h`, `sana2specialstats.h`: SANA-II standard headers, (C) Copyright 1991-2003

@@ -1,18 +1,19 @@
 /*
- * rtw8822bu.class - Poseidon class glue: library init, device binding,
- * per-unit task. Structure follows Chris Hodges' asixeth.class.
+ * USB class glue: library init, device binding, per-unit task.
+ * Structure follows Chris Hodges' asixeth.class.
  */
 
 #include "common.h"
 #include "rtw.h"
 #include "rtw8822bu.h"
 
+#include <exec/execbase.h>
 #include <devices/timer.h>
 #include <proto/timer.h>
 #include <proto/dos.h>
 #include <dos/var.h>
 
-const char rtw_libname[] = MOD_NAME_STRING;
+const char rtw_libname[] = RTW_CLASS_NAME;
 UBYTE rtw_debug;            /* RTW_DBG lines on (rtw.h) */
 
 /* ENV:rtw8822bu.debug = 1/ON turns the debug log on for this unit start */
@@ -58,8 +59,17 @@ static const struct AutoBindData ClassBinds[] =
 /* ------------------------------------------------------------------ */
 /* Library init                                                        */
 
-static int libInit(LIBBASETYPEPTR nh)
+BOOL rtw_lib_init(struct RtwBase *nh)
 {
+    BOOL taken;
+
+    /* a copy of this class built for the other USB stack owns the device */
+    Forbid();
+    taken = FindName(&SysBase->DeviceList, RTW_DEVNAME) != NULL;
+    Permit();
+    if(taken)
+        return FALSE;
+
     NewList(&nh->rb_Units);
     if(!(nh->rb_DevBase = rtw_dev_create(nh)))
         return FALSE;
@@ -68,7 +78,7 @@ static int libInit(LIBBASETYPEPTR nh)
     return TRUE;
 }
 
-static int libExpunge(LIBBASETYPEPTR nh)
+BOOL rtw_lib_expunge(struct RtwBase *nh)
 {
     struct RtwUnit *u;
 
@@ -86,17 +96,6 @@ static int libExpunge(LIBBASETYPEPTR nh)
     rtw_dev_remove(nh);
     return TRUE;
 }
-
-static int libOpenClose(LIBBASETYPEPTR nh)
-{
-    return TRUE;
-}
-
-/* all four hooks must exist: src/class_startup.c has no weak defaults */
-ADD2INITLIB(libInit, 0)
-ADD2OPENLIB(libOpenClose, 0)
-ADD2CLOSELIB(libOpenClose, 0)
-ADD2EXPUNGELIB(libExpunge, 0)
 
 /* ------------------------------------------------------------------ */
 /* Tag helper (avoids needing utility.library)                         */
@@ -153,8 +152,8 @@ UBYTE *rtw_dma_alloc(ULONG len, ULONG dma, APTR *mem, BOOL cross)
 
 /* Abort a pending transfer and take it back, but wait at most 2 s. On a
    removed or stuck device xhci.device 6.3 could leave an aborted transfer
-   unanswered for good; waiting for it held the unit task, Poseidon behind
-   it and Intuition behind Poseidon ("mouse moves, nothing can be clicked").
+   unanswered for good; waiting for it held the unit task, the stack behind
+   it and Intuition behind the stack ("mouse moves, nothing can be clicked").
    FALSE: the transfer is abandoned, the caller must not free its pipe or
    buffer, and the reply port stays allocated (rtwUnitCleanup). */
 BOOL rtw_pipe_abort(struct RtwUnit *u, struct PsdPipe *pp)
@@ -342,14 +341,12 @@ ULONG rtw_eclock(struct RtwUnit *u)
     return ev.ev_lo;
 }
 
-AROS_UFH0(void, rtwUnitTask)
+static void rtwUnitTask(void)
 {
-    AROS_USERFUNC_INIT
-
     struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
 
     rtw_read_debug_env();
-    if((u->ru_PsdBase = OpenLibrary("poseidon.library", 4)))
+    if((u->ru_PsdBase = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
     {
         if(rtwUnitSetup(u))
         {
@@ -553,8 +550,6 @@ AROS_UFH0(void, rtwUnitTask)
     u->ru_Task = NULL;
     rtwSignalReady(u);
     /* exit in Forbid() so the releasing task can't free us too early */
-
-    AROS_USERFUNC_EXIT
 }
 
 #undef ps
@@ -574,7 +569,7 @@ static BOOL rtwIsSupported(IPTR vendid, IPTR prodid)
     return FALSE;
 }
 
-static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice *pd)
+static struct RtwUnit *usbForceDeviceBinding(struct RtwBase *nh, struct PsdDevice *pd)
 {
     struct Library *ps;
     struct RtwUnit *u, *t;
@@ -585,7 +580,7 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
     ULONG unitno;
     BOOL isnew = FALSE;
 
-    if(!(ps = OpenLibrary("poseidon.library", 4)))
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
         return NULL;
 
     psdGetAttrs(PGA_DEVICE, pd,
@@ -664,7 +659,7 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
         Permit();
     }
 
-    psdSafeRawDoFmt(taskname, sizeof(taskname), "rtw8822bu.class<%08lx>", u);
+    psdSafeRawDoFmt(taskname, sizeof(taskname), RTW_CLASS_NAME "<%08lx>", u);
     if((subtask = psdSpawnSubTask(taskname, rtwUnitTask, u)))
         psdBorrowLocksWait(subtask, 1L << u->ru_ReadySignal);
     u->ru_ReadySigTask = NULL;
@@ -685,12 +680,12 @@ static struct RtwUnit *usbForceDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice
     return u;
 }
 
-static struct RtwUnit *usbAttemptDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevice *pd)
+static struct RtwUnit *usbAttemptDeviceBinding(struct RtwBase *nh, struct PsdDevice *pd)
 {
     struct Library *ps;
     IPTR vendid = 0, prodid = 0;
 
-    if(!(ps = OpenLibrary("poseidon.library", 4)))
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
         return NULL;
     psdGetAttrs(PGA_DEVICE, pd,
                 DA_VendorID, &vendid,
@@ -703,7 +698,7 @@ static struct RtwUnit *usbAttemptDeviceBinding(LIBBASETYPEPTR nh, struct PsdDevi
     return NULL;
 }
 
-static void usbReleaseDeviceBinding(LIBBASETYPEPTR nh, struct RtwUnit *u)
+static void usbReleaseDeviceBinding(struct RtwBase *nh, struct RtwUnit *u)
 {
     struct Library *ps;
 
@@ -719,7 +714,7 @@ static void usbReleaseDeviceBinding(LIBBASETYPEPTR nh, struct RtwUnit *u)
     u->ru_ReadySigTask = NULL;
     u->ru_Device = NULL;     /* unit stays in the list for its openers */
 
-    if((ps = OpenLibrary("poseidon.library", 4)))
+    if((ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Released %04lx:%04lx (unit %ld).",
                        (ULONG) u->ru_VendorID, (ULONG) u->ru_ProductID, u->ru_UnitNo);
@@ -730,14 +725,9 @@ static void usbReleaseDeviceBinding(LIBBASETYPEPTR nh, struct RtwUnit *u)
 /* ------------------------------------------------------------------ */
 /* Library vectors                                                     */
 
-AROS_LH3(LONG, usbGetAttrsA,
-         AROS_LHA(ULONG, type, D0),
-         AROS_LHA(APTR, usbstruct, A0),
-         AROS_LHA(struct TagItem *, tags, A1),
-         LIBBASETYPEPTR, nh, 5, rtw)
+LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
+                  register struct TagItem *tags __asm("a1"), register struct RtwBase *nh __asm("a6"))
 {
-    AROS_LIBFUNC_INIT
-
     struct TagItem *ti;
     LONG count = 0;
 
@@ -783,28 +773,17 @@ AROS_LH3(LONG, usbGetAttrsA,
         }
     }
     return count;
-
-    AROS_LIBFUNC_EXIT
 }
 
-AROS_LH3(LONG, usbSetAttrsA,
-         AROS_LHA(ULONG, type, D0),
-         AROS_LHA(APTR, usbstruct, A0),
-         AROS_LHA(struct TagItem *, tags, A1),
-         LIBBASETYPEPTR, nh, 6, rtw)
+LONG usbSetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
+                  register struct TagItem *tags __asm("a1"), register struct RtwBase *nh __asm("a6"))
 {
-    AROS_LIBFUNC_INIT
     return 0;
-    AROS_LIBFUNC_EXIT
 }
 
-AROS_LH2(IPTR, usbDoMethodA,
-         AROS_LHA(ULONG, methodid, D0),
-         AROS_LHA(IPTR *, methoddata, A1),
-         LIBBASETYPEPTR, nh, 7, rtw)
+IPTR usbDoMethodA(register ULONG methodid __asm("d0"), register IPTR *methoddata __asm("a1"),
+                  register struct RtwBase *nh __asm("a6"))
 {
-    AROS_LIBFUNC_INIT
-
     switch(methodid)
     {
         case UCM_AttemptDeviceBinding:
@@ -835,7 +814,7 @@ AROS_LH2(IPTR, usbDoMethodA,
 
         case UCM_ConfigChangedEvent:
         {
-            /* called from Poseidon's event task: the unit tasks re-read
+            /* called from the stack's event task: the unit tasks re-read
                the prefs themselves */
             struct RtwUnit *u;
 
@@ -858,6 +837,4 @@ AROS_LH2(IPTR, usbDoMethodA,
             break;
     }
     return 0;
-
-    AROS_LIBFUNC_EXIT
 }

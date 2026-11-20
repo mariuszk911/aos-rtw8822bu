@@ -8,7 +8,7 @@
  *   RtwJoin MyNet PASS xyz   join a WPA2-PSK (CCMP) network
  *   RtwJoin                  show the current link
  *   RtwJoin LEAVE            disassociate
- *   RtwJoin MyNet PASS xyz SAVE   join, then store it in the Poseidon prefs as the
+ *   RtwJoin MyNet PASS xyz SAVE   join, then store it in the USB stack prefs as the
  *                            start-up network (built-in manager on, PMK only)
  *   RtwJoin EXTMGR ON|OFF    set "Use External WirelessManager" in the prefs
  *   RtwJoin TXRATE 6         send data at a fixed descriptor rate (debug):

@@ -1,19 +1,18 @@
 /*
- * RtwReload - remove rtw8822bu.class from Poseidon, flush it from memory,
- * and (unless REMOVE is given) add the new one from SYS:Classes/USB and rescan.
+ * RtwReload - remove the class from the USB stack, flush it from memory,
+ * and (unless REMOVE is given) add the new one from RTW_CLASS_PATH and rescan.
  * Only touches this class; other bound devices are left alone.
  */
 #include <exec/exec.h>
 #include <exec/execbase.h>
 #include <dos/dos.h>
-#include <libraries/poseidon.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
-#include <proto/poseidon.h>
 #include <string.h>
+#include "usbstack.h"
 
-#define CLASSNAME "rtw8822bu.class"
-#define CLASSPATH "SYS:Classes/USB/" CLASSNAME
+#define CLASSNAME RTW_CLASS_NAME
+#define CLASSPATH RTW_CLASS_PATH
 
 const char version[] __attribute__((used)) = "$VER: RtwReload 0.1 (17.11.2026)";
 
@@ -33,9 +32,9 @@ int main(void)
         PrintFault(IoErr(), "RtwReload");
         return RETURN_FAIL;
     }
-    if(!(ps = OpenLibrary("poseidon.library", 4)))
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
     {
-        PutStr("Cannot open poseidon.library\n");
+        PutStr("Cannot open " RTW_STACK_LIB "\n");
         FreeArgs(rda);
         return RETURN_FAIL;
     }
@@ -84,7 +83,8 @@ int main(void)
         Permit();
     }
 
-    if(!args[0])
+    /* with the old copy still in memory the add would only find it again */
+    if(!args[0] && rc == RETURN_OK)
     {
         PutStr("Adding " CLASSPATH "...");
         if(psdAddClass(CLASSPATH, 0))

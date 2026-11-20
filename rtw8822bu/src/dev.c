@@ -29,9 +29,9 @@ static struct RtwDevBase *devInit(register struct RtwDevBase *base __asm("d0"),
     base->db_Library.lib_Node.ln_Type = NT_DEVICE;
     base->db_Library.lib_Node.ln_Name = (char *) RTW_DEVNAME;
     base->db_Library.lib_Flags        = LIBF_SUMUSED | LIBF_CHANGED;
-    base->db_Library.lib_Version      = VERSION_NUMBER;
-    base->db_Library.lib_Revision     = REVISION_NUMBER;
-    base->db_Library.lib_IdString     = (char *) VERSION_STRING;
+    base->db_Library.lib_Version      = RTW_VERSION;
+    base->db_Library.lib_Revision     = RTW_REVISION;
+    base->db_Library.lib_IdString     = (char *) rtw_idstring;
     return base;
 }
 

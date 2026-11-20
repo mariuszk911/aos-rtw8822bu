@@ -1,5 +1,5 @@
 /*
- * Per-device settings in the Poseidon prefs (chunk 'RTWC', stored with
+ * Per-device settings in the USB stack's prefs (chunk 'RTWC', stored with
  * psdSetUsbDevCfg under the adapter's ID string, as cdceth.class does)
  * and the built-in connection manager: connect at start-up, reconnect
  * after a lost link with a growing delay.
@@ -12,7 +12,7 @@
 #include "rtw.h"
 #include "rtw8822bu.h"
 
-/* also used by the settings window, with its own poseidon.library base */
+/* also used by the settings window, with its own stack library base */
 BOOL rtw_cfg_read_prefs(struct Library *ps, const char *devid, struct RtwCfg *c)
 {
     APTR pic;
@@ -26,7 +26,7 @@ BOOL rtw_cfg_read_prefs(struct Library *ps, const char *devid, struct RtwCfg *c)
     c->rc_Flags = RTWCF_EXTERNAL | RTWCF_AUTOCONNECT;
     if(!devid || !devid[0])
         return FALSE;
-    /* Forbid() as in cdceth.class; poseidon.library takes its config
+    /* Forbid() as in cdceth.class; the stack library takes its config
        lock inside, so it is not airtight against a prefs reload */
     Forbid();
     if((pic = psdGetUsbDevCfg((STRPTR) rtw_libname, (STRPTR) devid, NULL)))
@@ -70,15 +70,15 @@ BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c)
         psdSetUsbDevCfg((STRPTR) rtw_libname, u->ru_DevIDString, NULL, NULL);
         pic = psdGetUsbDevCfg((STRPTR) rtw_libname, u->ru_DevIDString, NULL);
     }
-    /* note: psdSaveCfgToDisk() writes all of Poseidon's prefs, so other
-       unsaved Trident changes are saved too (cdceth.class does the same) */
+    /* note: this writes all of the stack's prefs, so other unsaved prefs
+       editor changes are saved too (cdceth.class does the same) */
     if(pic && psdAddCfgEntry(pic, (APTR) c))
     {
         /* the prefs change comes back as UCM_ConfigChangedEvent: with
            ru_Cfg already equal to it, the reload does nothing */
         CopyMem((APTR) c, &u->ru_Cfg, sizeof(*c));
         u->ru_CfgFound = TRUE;
-        ok = psdSaveCfgToDisk(NULL, FALSE);
+        ok = rtw_stack_save_prefs();
     }
     if(!ok)
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Could not save the settings.");

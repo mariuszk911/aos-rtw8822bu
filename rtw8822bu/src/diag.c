@@ -42,10 +42,8 @@
 
 extern struct ExecBase *SysBase;
 
-AROS_UFH0(void, rtwSamplerTask)
+static void rtwSamplerTask(void)
 {
-    AROS_USERFUNC_INIT
-
     struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
     struct MsgPort *port = CreateMsgPort();
     struct timerequest *tr = port ? (struct timerequest *) CreateIORequest(port, sizeof(*tr)) : NULL;
@@ -136,8 +134,6 @@ AROS_UFH0(void, rtwSamplerTask)
     Forbid();
     u->ru_SampTask = NULL;
     /* exit in Forbid() so the stopper can't free us too early */
-
-    AROS_USERFUNC_EXIT
 }
 
 /* the sampler runs only while the debug log is on (or for a quiet window) */

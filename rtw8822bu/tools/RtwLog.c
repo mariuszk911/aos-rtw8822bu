@@ -1,21 +1,20 @@
 /*
- * RtwLog - print Poseidon error log entries, by default only rtw8822bu.class ones
+ * RtwLog - print the USB stack's error log entries, by default only this class's ones
  * written after the last mark. Takes only a read lock, prints with FPuts (no
  * format parsing of message text) and truncates long lines.
  *
  * MARK (or the old FLUSH) adds a mark entry instead of deleting the log:
- * Trident's message log keeps pointers to the entries, so freeing them
+ * The prefs editor's message log keeps pointers to the entries, so freeing them
  * behind its back leaves it showing (and reading) freed memory.
  *
  * Template: ALL/S,MARK=FLUSH/S,FULL/S
  */
 #include <exec/exec.h>
 #include <dos/dos.h>
-#include <libraries/poseidon.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
-#include <proto/poseidon.h>
 #include <string.h>
+#include "usbstack.h"
 
 const char version[] __attribute__((used)) = "$VER: RtwLog 0.1 (17.11.2026)";
 
@@ -41,7 +40,7 @@ int main(void)
         PrintFault(IoErr(), "RtwLog");
         return RETURN_FAIL;
     }
-    if(!(ps = OpenLibrary("poseidon.library", 4)))
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
     {
         FreeArgs(rda);
         return RETURN_FAIL;
@@ -98,7 +97,7 @@ int main(void)
 
     if(args[1])
     {
-        psdAddErrorMsg(RETURN_OK, "rtw8822bu.class", MARKTEXT);
+        psdAddErrorMsg(RETURN_OK, RTW_CLASS_NAME, MARKTEXT);
         FPuts(out, "Log marked.\n");
     }
 

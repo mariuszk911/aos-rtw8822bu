@@ -11,7 +11,7 @@
 #define RTWINFO_Dummy       (TAG_USER | 0x52540000)
 
 /* BOOL: after a successful join (built-in supplicant or open network),
-   store that network in the Poseidon prefs as the one to connect to at
+   store that network in the USB stack prefs as the one to connect to at
    start-up, clear "Use External WirelessManager" and save the prefs */
 #define RTWINFO_SaveConfig  (RTWINFO_Dummy + 1)
 

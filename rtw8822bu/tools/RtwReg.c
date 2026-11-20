@@ -7,7 +7,7 @@
  *   RtwReg 0x82c MASK 0xff SET 0x10 masked write, then read back
  *   RtwReg 0x18 RF PATH 1 COUNT 4   RF registers of path B
  *   RtwReg MON 1 SECS 20            park on channel 1, log rx2s lines (RtwLog)
- *   RtwReg DEBUG ON|OFF             debug log lines in Poseidon's log on/off
+ *   RtwReg DEBUG ON|OFF             debug log lines in the stack's log on/off
  *   RtwReg QUIET 10 NORX            10 s without a pending bulk IN, CPU histogram
  *                                   of that window to WORK:rtw_stall.txt (NOREGS:
  *                                   no register polling; neither: reference window)

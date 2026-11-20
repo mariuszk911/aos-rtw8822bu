@@ -1,9 +1,3 @@
-#include LC_LIBDEFS_FILE
-
-#include <aros/libcall.h>
-#include <aros/asmcall.h>
-#include <aros/symbolsets.h>
-
 #include <exec/types.h>
 #include <exec/lists.h>
 #include <exec/memory.h>
@@ -17,11 +11,13 @@
 
 #include <devices/usb.h>
 #include <devices/usbhardware.h>
-#include <libraries/usbclass.h>
 
 #include <string.h>
 
 #include <proto/exec.h>
-#include <proto/poseidon.h>
 
+#include "usbstack.h"
+
+#ifndef NewList
 #define NewList NEWLIST
+#endif

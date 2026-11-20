@@ -1,184 +1,121 @@
-/* SPDX-License-Identifier: APL-1.1 */
-/* Copy of the Poseidon SDK support/os3/class_startup.c without the weak
- * default hooks: m68k-amigaos-gcc 6.5 binds the calls to the local weak
- * stubs, so the class's own init/expunge hooks were never called. */
-#include LC_LIBDEFS_FILE
+/* Library skeleton of the class: romtag, function table, standard vectors. */
 
 #include <exec/types.h>
 #include <exec/libraries.h>
-#include <exec/memory.h>
-#include <exec/nodes.h>
 #include <exec/resident.h>
 #include <proto/exec.h>
 
+#include "rtw.h"
+#include "usbstack.h"
+
+#define RTW_PRI      48
+
+#define RTW_STR_(x) #x
+#define RTW_STR(x)  RTW_STR_(x)
+
 struct ExecBase *SysBase;
 
-static BPTR OS3Class_SegList;
-LIBBASETYPEPTR POSEIDON_OS3_CurrentBase;
+const char rtw_idstring[] =
+    "$VER: " RTW_CLASS_NAME " " RTW_STR(RTW_VERSION) "." RTW_STR(RTW_REVISION)
+    " (" RTW_DATE ")\r\n";
 
-static struct Library *OS3Class_Library(LIBBASETYPEPTR base)
+static struct RtwBase *LibInit(register struct RtwBase *nh __asm("d0"),
+                               register BPTR seglist __asm("a0"),
+                               register struct ExecBase *sysbase __asm("a6"))
 {
-    return (struct Library *)base;
-}
-
-static LIBBASETYPEPTR OS3Class_Init(
-    register LIBBASETYPEPTR base __asm("d0"),
-    register BPTR seglist __asm("a0"),
-    register struct ExecBase *sysbase __asm("a6"));
-static LIBBASETYPEPTR OS3Class_Open(register LIBBASETYPEPTR base __asm("a6"));
-static BPTR OS3Class_Close(register LIBBASETYPEPTR base __asm("a6"));
-static BPTR OS3Class_Expunge(register LIBBASETYPEPTR base __asm("a6"));
-static ULONG OS3Class_Reserved(void);
-
-OS3_CLASS_USER_FUNCTION_DECLS
-
-LONG __poseidon_os3_initlib(LIBBASETYPEPTR base);
-
-LONG __poseidon_os3_openlib(LIBBASETYPEPTR base);
-
-LONG __poseidon_os3_closelib(LIBBASETYPEPTR base);
-
-LONG __poseidon_os3_expungelib(LIBBASETYPEPTR base);
-
-static const APTR OS3Class_FuncTable[] =
-{
-    (APTR)OS3Class_Open,
-    (APTR)OS3Class_Close,
-    (APTR)OS3Class_Expunge,
-    (APTR)OS3Class_Reserved,
-    OS3_CLASS_USER_FUNCTIONS
-    (APTR)-1,
-};
-
-struct OS3Class_InitTable
-{
-    ULONG positive_size;
-    const APTR *function_table;
-    APTR data_table;
-    APTR init_function;
-};
-
-static const struct OS3Class_InitTable OS3Class_InitTable =
-{
-    sizeof(LIBBASETYPE),
-    OS3Class_FuncTable,
-    NULL,
-    (APTR)OS3Class_Init,
-};
-
-const struct Resident OS3Class_Resident __attribute__((used)) =
-{
-    RTC_MATCHWORD,
-    (struct Resident *)&OS3Class_Resident,
-    (APTR)(&OS3Class_Resident + 1),
-    RTF_AUTOINIT,
-    VERSION_NUMBER,
-    NT_LIBRARY,
-    RESIDENTPRI,
-    MOD_NAME_STRING,
-    VERSION_STRING,
-    (APTR)&OS3Class_InitTable,
-};
-
-static LIBBASETYPEPTR OS3Class_Init(
-    register LIBBASETYPEPTR base __asm("d0"),
-    register BPTR seglist __asm("a0"),
-    register struct ExecBase *sysbase __asm("a6"))
-{
-    struct Library *library = OS3Class_Library(base);
+    struct Library *lib = &nh->rb_Library;
 
     SysBase = sysbase;
-    OS3Class_SegList = seglist;
-    POSEIDON_OS3_CurrentBase = base;
+    nh->rb_SegList = seglist;
+    lib->lib_Node.ln_Type = NT_LIBRARY;
+    lib->lib_Node.ln_Name = (char *) rtw_libname;
+    lib->lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;
+    lib->lib_Version = RTW_VERSION;
+    lib->lib_Revision = RTW_REVISION;
+    lib->lib_IdString = (APTR) rtw_idstring;
 
-    library->lib_Node.ln_Type = NT_LIBRARY;
-    library->lib_Node.ln_Name = MOD_NAME_STRING;
-    library->lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;
-    library->lib_Version = VERSION_NUMBER;
-    library->lib_Revision = REVISION_NUMBER;
-    library->lib_IdString = VERSION_STRING;
-
-    if(!__poseidon_os3_initlib(base))
+    if(!rtw_lib_init(nh))
     {
+        FreeMem((UBYTE *) nh - lib->lib_NegSize, lib->lib_NegSize + lib->lib_PosSize);
         return NULL;
     }
-
-    return base;
+    return nh;
 }
 
-static LIBBASETYPEPTR OS3Class_Open(register LIBBASETYPEPTR base __asm("a6"))
+static BPTR LibExpunge(register struct RtwBase *nh __asm("a6"))
 {
-    struct Library *library = OS3Class_Library(base);
+    struct Library *lib = &nh->rb_Library;
+    BPTR seglist;
 
-    Forbid();
-    POSEIDON_OS3_CurrentBase = base;
-
-    library->lib_OpenCnt++;
-    library->lib_Flags &= ~LIBF_DELEXP;
-
-    if(!__poseidon_os3_openlib(base))
+    if(lib->lib_OpenCnt)
     {
-        library->lib_OpenCnt--;
-        Permit();
-        return NULL;
+        lib->lib_Flags |= LIBF_DELEXP;
+        return 0;
     }
-
-    Permit();
-    return base;
-}
-
-static BPTR OS3Class_Close(register LIBBASETYPEPTR base __asm("a6"))
-{
-    BPTR seglist = BNULL;
-    struct Library *library = OS3Class_Library(base);
-
-    Forbid();
-    POSEIDON_OS3_CurrentBase = base;
-
-    __poseidon_os3_closelib(base);
-
-    if(library->lib_OpenCnt > 0)
-    {
-        library->lib_OpenCnt--;
-    }
-
-    if((library->lib_OpenCnt == 0) &&
-       (library->lib_Flags & LIBF_DELEXP))
-    {
-        seglist = OS3Class_Expunge(base);
-    }
-
-    Permit();
+    if(!rtw_lib_expunge(nh))
+        return 0;
+    seglist = nh->rb_SegList;
+    Remove(&lib->lib_Node);
+    FreeMem((UBYTE *) nh - lib->lib_NegSize, lib->lib_NegSize + lib->lib_PosSize);
     return seglist;
 }
 
-static BPTR OS3Class_Expunge(register LIBBASETYPEPTR base __asm("a6"))
+static struct RtwBase *LibOpen(register struct RtwBase *nh __asm("a6"))
 {
-    BPTR seglist = BNULL;
-
-    struct Library *library = OS3Class_Library(base);
-
-    POSEIDON_OS3_CurrentBase = base;
-
-    if(library->lib_OpenCnt == 0)
-    {
-        if(__poseidon_os3_expungelib(base))
-        {
-            seglist = OS3Class_SegList;
-            Remove((struct Node *)base);
-            FreeMem((UBYTE *)base - library->lib_NegSize,
-                    library->lib_NegSize + library->lib_PosSize);
-        }
-    }
-    else
-    {
-        library->lib_Flags |= LIBF_DELEXP;
-    }
-
-    return seglist;
+    nh->rb_Library.lib_OpenCnt++;
+    nh->rb_Library.lib_Flags &= ~LIBF_DELEXP;
+    return nh;
 }
 
-static ULONG OS3Class_Reserved(void)
+static BPTR LibClose(register struct RtwBase *nh __asm("a6"))
+{
+    struct Library *lib = &nh->rb_Library;
+
+    if(lib->lib_OpenCnt)
+        lib->lib_OpenCnt--;
+    if(!lib->lib_OpenCnt && (lib->lib_Flags & LIBF_DELEXP))
+        return LibExpunge(nh);
+    return 0;
+}
+
+static ULONG LibNull(void)
 {
     return 0;
 }
+
+static const APTR rtw_functable[] =
+{
+    (APTR) LibOpen,
+    (APTR) LibClose,
+    (APTR) LibExpunge,
+    (APTR) LibNull,
+    (APTR) usbGetAttrsA,
+    (APTR) usbSetAttrsA,
+    (APTR) usbDoMethodA,
+    (APTR) -1
+};
+
+static const struct
+{
+    ULONG       size;
+    const APTR *functable;
+    APTR        datatable;
+    APTR        init;
+} rtw_inittable =
+{
+    sizeof(struct RtwBase), rtw_functable, NULL, (APTR) LibInit
+};
+
+const struct Resident rtw_romtag __attribute__((used)) =
+{
+    RTC_MATCHWORD,
+    (struct Resident *) &rtw_romtag,
+    (APTR) (&rtw_romtag + 1),
+    RTF_AUTOINIT,
+    RTW_VERSION,
+    NT_LIBRARY,
+    RTW_PRI,
+    (char *) rtw_libname,
+    (char *) rtw_idstring,
+    (APTR) &rtw_inittable
+};

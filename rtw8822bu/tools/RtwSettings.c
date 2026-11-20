@@ -1,14 +1,14 @@
 /*
- * RtwSettings - open rtw8822bu.class's WiFi settings window from the shell,
- * the same as Trident's Settings button on the class (UCM_OpenCfgWindow:
+ * RtwSettings - open the class's WiFi settings window from the shell, the
+ * same as the prefs editor's Settings button on the class (UCM_OpenCfgWindow:
  * the window of the first adapter present). The class must be loaded.
  */
 #include <exec/exec.h>
 #include <exec/execbase.h>
 #include <dos/dos.h>
-#include <libraries/usbclass.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+#include "usbstack.h"
 
 const char version[] __attribute__((used)) = "$VER: RtwSettings 0.1 (18.11.2026)";
 
@@ -34,13 +34,13 @@ int main(void)
 
     /* by name only: never load a second copy from disk */
     Forbid();
-    cls = (struct Library *) FindName(&SysBase->LibList, "rtw8822bu.class");
+    cls = (struct Library *) FindName(&SysBase->LibList, RTW_CLASS_NAME);
     if(cls)
         cls->lib_OpenCnt++;
     Permit();
     if(!cls)
     {
-        PutStr("rtw8822bu.class is not loaded (add it in Trident or run RtwReload)\n");
+        PutStr(RTW_CLASS_NAME " is not loaded (add it in the prefs editor or run RtwReload)\n");
         return RETURN_FAIL;
     }
     if(do_method(cls, UCM_OpenCfgWindow, data))

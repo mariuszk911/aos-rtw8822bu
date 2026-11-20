@@ -36,7 +36,7 @@ static void rtw_log_regerr(struct RtwUnit *u, const char *op, ULONG addr, LONG i
     if(u->ru_RegErrors++ < 8)
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
-                       "%s reg 0x%04lx failed: %s (%ld)", op, addr,
+                       "%s reg 0x%04lx failed: %s (%ld)", (STRPTR) op, addr,
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
     }
 }

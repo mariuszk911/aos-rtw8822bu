@@ -29,7 +29,7 @@ void rtw_log_hex(struct RtwUnit *u, const char *title, const UBYTE *data, ULONG 
             *p++ = ' ';
         }
         *p = 0;
-        RTW_DBG("%s %03lx: %s", title, offset, line);
+        RTW_DBG("%s %03lx: %s", (STRPTR) title, offset, line);
         offset += n;
         len -= n;
     }

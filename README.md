@@ -1,7 +1,7 @@
 # rtw8822bu.class — WiFi for the Amiga with RTL8822BU USB adapters
 
 `rtw8822bu.class` is a driver for USB WiFi adapters built on the Realtek RTL8822BU chip
-(802.11ac, dual band, 2x2). It runs on AmigaOS 3.x with the Poseidon USB stack and gives
+(802.11ac, dual band, 2x2). It runs on AmigaOS 3.x with the Poseidon or Neptune USB stack and gives
 your TCP/IP stack (Roadshow or any other SANA-II stack) a network device,
 `rtw8822bu.device`, just like a wired network card.
 
@@ -53,9 +53,11 @@ Version 0.1 — first public release.
 
 - An Amiga with a **68020 CPU or better** (accelerator, PiStorm/Emu68, etc.).
 - **AmigaOS 3.x** (developed and tested on 3.2).
-- **Poseidon** USB stack (tested with Poseidon 6.2) and a USB host controller with a working
-  Poseidon driver. A USB 2.0 or USB 3.0 controller is recommended; USB 1.1 controllers are
-  far too slow for WiFi.
+- **Poseidon** USB stack (tested with Poseidon 6.2) or **Neptune** (6.3 and later), and a USB
+  host controller with a working driver for that stack. A USB 2.0 or USB 3.0 controller is
+  recommended; USB 1.1 controllers are far too slow for WiFi. Each stack has its own build of
+  the driver and of the tools `RtwSettings`, `RtwLog` and `RtwReload`: `rtw8822bu.class` for
+  Poseidon, `rtw8822bu.usbclass` for Neptune.
 - A SANA-II **TCP/IP stack**, e.g. Roadshow.
 - **MUI 3.8 or later** for the settings window. Without MUI the driver still works; you then
   set up WiFi with the shell tools or WirelessManager.
@@ -114,6 +116,10 @@ The release archive contains:
 3. **Register the class in Poseidon.** Open **Trident**, go to the **Classes** page and
    press **Class Scan** (or **Add** and choose `SYS:Classes/USB/rtw8822bu.class`). Then press
    **Save** so Poseidon loads the class at every start.
+
+   **Neptune:** copy `rtw8822bu.usbclass` to `DEVS:USBClasses/` instead, then press
+   **Class Scan** and **Save** on the **Classes** page of **Neptune USB**. Where this guide
+   says Trident, use Neptune USB.
 
 4. **Tools (optional but recommended).**
    ```
@@ -361,9 +367,11 @@ router follows local regulations is up to you.
 
 ## Updating and uninstalling
 
-**Updating:** copy the new `rtw8822bu.class` over the old one in `SYS:Classes/USB/` (and the
-new tools to `C:`), then restart the Amiga. Your saved WiFi settings are kept in Poseidon's
-prefs. If a release notes a new firmware, copy it to `DEVS:Firmware/` too.
+**Updating:** copy the new `rtw8822bu.class` over the old one in `SYS:Classes/USB/`
+(Neptune: `rtw8822bu.usbclass` in `DEVS:USBClasses/`) and the new tools to `C:`, then
+restart the Amiga. Your saved WiFi settings are kept in the USB stack's prefs; Neptune takes
+them over when it imports Poseidon's prefs. If a release notes a new firmware, copy it to
+`DEVS:Firmware/` too.
 
 **Uninstalling:** in Trident's **Classes** page select `rtw8822bu.class`, press **Remove**,
 then **Save**. Delete `SYS:Classes/USB/rtw8822bu.class`, `DEVS:Firmware/rtw8822b_fw.bin`,
@@ -391,10 +399,15 @@ with the wireless extensions from `devices/sana2wireless.h`
 
 ## Building from source
 
-Building needs the m68k-amigaos-gcc toolchain (GCC 6.5), the Poseidon SDK and the MUI SDK.
-`rtw8822bu/build.sh` runs the build in a Docker container (`amigadev/m68k-amigaos-gcc`); set
-`POSEIDON_SDK` to a Poseidon SDK tree with its generated headers. The output goes to
-`rtw8822bu/build/`.
+Building needs the m68k-amigaos-gcc toolchain (GCC 6.5, with `sfdc`), the MUI SDK and the
+SDK of each USB stack. `rtw8822bu/build.sh` runs the build in a Docker container
+(`amigadev/m68k-amigaos-gcc`): `build.sh` builds both stacks, `build.sh poseidon` or
+`build.sh neptune` one of them. Set `POSEIDON_SDK` to a Poseidon SDK tree with its generated
+headers and `NEPTUNE_SDK` to a Neptune source tree. The output goes to
+`rtw8822bu/build/poseidon/` and `rtw8822bu/build/neptune/`.
+
+The chip, SANA-II and WiFi manager code in `rtw8822bu/src/` is shared; each stack adds only
+its headers and names in `rtw8822bu/src/<stack>/`.
 
 ## License and credits
 
@@ -404,8 +417,7 @@ Building needs the m68k-amigaos-gcc toolchain (GCC 6.5), the Poseidon SDK and th
   BSD-3-Clause.
 - The **firmware** `rtw8822b_fw.bin` is Copyright Realtek Semiconductor Corp., redistributed
   unmodified under Realtek's licence (`Firmware/LICENCE.rtlwifi_firmware.txt`).
-- Other third-party parts (Poseidon SDK startup code, SANA-II and AROS headers):
-  `THIRD-PARTY.md`.
+- Other third-party parts (SANA-II and AROS headers): `THIRD-PARTY.md`.
 
-Thanks to the authors of Poseidon, Roadshow, the Linux rtw88 driver, and the AROS
+Thanks to the authors of Poseidon, Neptune, Roadshow, the Linux rtw88 driver, and the AROS
 prism2.device, whose behaviour served as the model for the wireless status reporting.

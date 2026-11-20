@@ -1,84 +1,109 @@
-# rtw8822bu.class - build inside amigadev/m68k-amigaos-gcc:with-make (see build.sh)
+# rtw8822bu class - build inside amigadev/m68k-amigaos-gcc:with-make (see build.sh)
+#   make                  every stack (build/<stack>/)
+#   make poseidon|neptune one stack
 SHELL := /bin/sh
 MAKEFLAGS += --no-builtin-rules
 .SUFFIXES:
 .DELETE_ON_ERROR:
 
-POSEIDON_SDK ?= /sdk
+STACKS := poseidon neptune
+
+ifeq ($(STACK),)
+
+all: $(STACKS)
+
+$(STACKS):
+	$(MAKE) STACK=$@
+
+clean:
+	rm -rf build
+
+.PHONY: all clean $(STACKS)
+
+else
+
+POSEIDON_SDK ?= /sdk/poseidon
+NEPTUNE_SDK  ?= /sdk/neptune
 MUI_SDK      ?= /root/build/mui/SDK/MUI/C
-CC    := m68k-amigaos-gcc
-STRIP := m68k-amigaos-strip
-PYTHON ?= python3
+CC     := m68k-amigaos-gcc
+STRIP  := m68k-amigaos-strip
+SFDC   := sfdc
 
-NAME  := rtw8822bu
-BUILD := build
-GEN   := $(BUILD)/generated
+BUILD := build/$(STACK)
 OBJ   := $(BUILD)/obj
-SRCS  := class config gui dev hal_usb mac fw macinit phy channel h2c scan rx tx station sec wpa crypto power dig tables_8822b efuse probe diag led
 
-CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
-	-Wall -Wno-pointer-sign -Wno-unused-function -Wno-int-conversion \
-	-D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
-	-DPOSEIDON_OS3_CLASS_STARTUP \
+ifeq ($(STACK),poseidon)
+CLASS       := rtw8822bu.class
+STACK_FLAGS := -DPOSEIDON_BASE_NAME=ps \
 	-include $(POSEIDON_SDK)/support/os3/compat.h \
 	-I$(POSEIDON_SDK)/support/os3/include \
-	-I$(POSEIDON_SDK)/build/sdk/include \
-	-Isrc -Iinclude \
+	-I$(POSEIDON_SDK)/build/sdk/include
+STACK_HDRS  :=
+else ifeq ($(STACK),neptune)
+CLASS       := rtw8822bu.usbclass
+SFD         := $(NEPTUNE_SDK)/neptune.library/neptune.sfd
+SFD_GEN     := $(BUILD)/sfd
+STACK_FLAGS := -DNEPTUNE_BASE_NAME=ps \
+	-include src/neptune/compat.h \
+	-I$(NEPTUNE_SDK)/include -I$(SFD_GEN)
+STACK_HDRS  := $(SFD_GEN)/proto/neptune.h
+else
+$(error STACK must be one of: $(STACKS))
+endif
+
+SRCS := class class_startup config gui mui_glue dev hal_usb mac fw macinit phy channel h2c scan \
+	rx tx station sec wpa crypto power dig tables_8822b efuse probe diag led
+OBJS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS)))
+
+SHELL_TOOLS := RtwScan RtwJoin RtwReg RtwBench
+STACK_TOOLS := RtwReload RtwLog RtwSettings
+TOOLS := $(addprefix $(BUILD)/,$(SHELL_TOOLS) $(STACK_TOOLS))
+
+TOOL_CFLAGS := -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -Iinclude
+
+RTW_DATE := $(shell date +%d.%m.%Y)
+
+# recursive: the target-specific OBJ_CFLAGS below must reach it; EXTRA_CFLAGS is the user's
+CFLAGS = -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
+	-Wall -Wno-pointer-sign -Wno-unused-function -Wno-int-conversion \
+	-D__amigaos3__ -D__USE_SYSBASE $(STACK_FLAGS) \
+	-Isrc/$(STACK) -Isrc -Iinclude \
 	-idirafter $(MUI_SDK)/include \
-	-DLC_LIBDEFS_FILE=\"$(abspath $(GEN)/$(NAME)_libdefs.h)\" $(EXTRA_CFLAGS)
+	-DRTW_DATE=\"$(RTW_DATE)\" $(OBJ_CFLAGS) $(EXTRA_CFLAGS)
 
-LIBDEFS := $(GEN)/$(NAME)_libdefs.h
-OBJS    := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS))) $(OBJ)/class_startup.o $(OBJ)/debug_stubs.o \
-	   $(OBJ)/mui_bases.o $(OBJ)/mui_varargs.o
+all: $(BUILD)/$(CLASS) $(TOOLS)
 
-all: $(BUILD)/$(NAME).class $(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwSettings $(BUILD)/RtwScan $(BUILD)/RtwJoin $(BUILD)/RtwReg $(BUILD)/RtwBench
-
-$(BUILD)/RtwScan $(BUILD)/RtwJoin $(BUILD)/RtwReg $(BUILD)/RtwBench: $(BUILD)/%: tools/%.c
+$(addprefix $(BUILD)/,$(SHELL_TOOLS)): $(BUILD)/%: tools/%.c
 	mkdir -p $(dir $@)
-	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -Iinclude -o $@ $<
+	$(CC) $(TOOL_CFLAGS) -o $@ $<
 
-$(BUILD)/RtwReload $(BUILD)/RtwLog $(BUILD)/RtwSettings: $(BUILD)/%: tools/%.c
+$(addprefix $(BUILD)/,$(STACK_TOOLS)): $(BUILD)/%: tools/%.c src/$(STACK)/usbstack.h $(STACK_HDRS)
 	mkdir -p $(dir $@)
-	$(CC) -O2 -m68020-60 -noixemul -Wall -Wno-pointer-sign -Wno-int-conversion -D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
-		-include $(POSEIDON_SDK)/support/os3/compat.h -I$(POSEIDON_SDK)/support/os3/include \
-		-I$(POSEIDON_SDK)/build/sdk/include -o $@ $<
+	$(CC) $(TOOL_CFLAGS) -D__USE_SYSBASE $(STACK_FLAGS) -Isrc/$(STACK) -o $@ $<
 
-$(LIBDEFS): src/$(NAME).conf
-	mkdir -p $(dir $@)
-	$(PYTHON) $(POSEIDON_SDK)/tools/conf_to_libdefs.py $(NAME) class $< $@
+# sfdc echoes every prototype on stderr, even with -q
+ifeq ($(STACK),neptune)
+$(SFD_GEN)/proto/neptune.h: $(SFD)
+	mkdir -p $(SFD_GEN)/clib $(SFD_GEN)/inline $(SFD_GEN)/proto
+	$(SFDC) -q --addvectors none --target m68k-amigaos --mode clib -o $(SFD_GEN)/clib/neptune_protos.h $< 2>/dev/null
+	$(SFDC) -q --addvectors none --target m68k-amigaos --mode macros -o $(SFD_GEN)/inline/neptune.h $< 2>/dev/null
+	$(SFDC) -q --addvectors none --target m68k-amigaos --mode proto -o $@ $< 2>/dev/null
+endif
 
-$(OBJ)/%.o: src/%.c $(LIBDEFS)
-	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(OBJ)/class_startup.o: src/class_startup.c $(LIBDEFS)
+$(OBJ)/%.o: src/%.c $(STACK_HDRS)
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# the SDK's MUI glue, built with the SDK's own flags (no MUI SDK path)
-GLUE_CFLAGS := -O2 -m68020-60 -mtune=68030 -noixemul -fshort-enums -MMD -MP \
-	-Wno-int-conversion -Wno-implicit-function-declaration -Wno-incompatible-pointer-types \
-	-D__amigaos3__ -D__USE_SYSBASE -DPOSEIDON_BASE_NAME=ps \
-	-include $(POSEIDON_SDK)/support/os3/compat.h -I$(POSEIDON_SDK)/support/os3/include \
-	-I$(POSEIDON_SDK)/build/sdk/include -idirafter $(MUI_SDK)/include -DNO_INLINE_STDARG
+# the SDK's inline varargs MUI constructors are replaced by src/mui_glue.c
+$(OBJ)/gui.o $(OBJ)/mui_glue.o: OBJ_CFLAGS += -DNO_INLINE_STDARG
+$(OBJ)/gui.o: OBJ_CFLAGS += -Wno-discarded-qualifiers
 
-$(OBJ)/mui_bases.o $(OBJ)/mui_varargs.o: $(OBJ)/%.o: $(POSEIDON_SDK)/support/os3/%.c
-	mkdir -p $(dir $@)
-	$(CC) $(GLUE_CFLAGS) -c $< -o $@
-
-$(OBJ)/gui.o: EXTRA_CFLAGS += -DMUIMASTER_YES_INLINE_STDARG -Wno-discarded-qualifiers
-
-$(OBJ)/debug_stubs.o: $(POSEIDON_SDK)/support/os3/debug_stubs.c
-	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/$(NAME).class: $(OBJS)
+$(BUILD)/$(CLASS): $(OBJS)
 	$(CC) -m68020-60 -noixemul -nostartfiles -o $@.unstripped $^ -lmui -lamiga
 	$(STRIP) --strip-all -o $@ $@.unstripped
 	@ls -l $@
 
-clean:
-	rm -rf $(BUILD)
-
-.PHONY: all clean
+.PHONY: all
 -include $(OBJS:.o=.d)
+
+endif

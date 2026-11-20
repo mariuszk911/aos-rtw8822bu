@@ -2,7 +2,7 @@
 #define RTW_H
 
 /*
- * rtw8822bu.class - Poseidon class + SANA-II driver for Realtek RTL8822BU
+ * rtw8822bu class (Poseidon / Neptune) + SANA-II driver for Realtek RTL8822BU
  * Chip logic ported from Linux rtw88 (GPL-2.0 OR BSD-3-Clause).
  */
 
@@ -24,6 +24,7 @@ struct RtwDevBase;
 struct RtwBase
 {
     struct Library     rb_Library;
+    BPTR               rb_SegList;
     struct List        rb_Units;    /* list of struct RtwUnit (via ru_Unit.unit_MsgPort.mp_Node) */
     struct RtwDevBase *rb_DevBase;  /* rtw8822bu.device */
 };
@@ -47,7 +48,7 @@ struct RtwBufMan
 };
 
 /* bulk IN transfers kept pending at all times (rtw88 uses 4 URBs). One
-   until more than one is shown to be safe on Poseidon's xHCI driver. */
+   until more than one is shown to be safe on xhci.device. */
 #ifndef RTW_RX_XFERS
 #define RTW_RX_XFERS 1
 #endif
@@ -87,7 +88,7 @@ struct RtwTxInfo
 /* station join state */
 enum { STA_IDLE, STA_AUTH_WAIT, STA_AUTH_OK, STA_ASSOC_WAIT, STA_ASSOC_OK, STA_FAILED };
 
-/* per-device settings: IFF chunk in the Poseidon prefs (config.c).
+/* per-device settings: IFF chunk in the USB stack's prefs (config.c).
    Bytes only after the header, so the layout is the same everywhere. */
 #define RTW_CFG_ID        MAKE_ID('R','T','W','C')
 #define RTW_CFG_VERSION   1
@@ -166,7 +167,7 @@ struct RtwFifo
    - data (RXFLTMAP2): data 0 and QoS data 8. Not: null/CF variants.
    - multicast (RCR AM): off; broadcast (ARP, DHCP) and unicast stay. Set
      RTW_RX_MULTICAST to 1 for a stack that needs IPv6 ND, mDNS, IGMP queries. */
-/* A device that stops answering must not tie the unit task up (and Poseidon, which waits for it
+/* A device that stops answering must not tie the unit task up (and the stack, which waits for it
    when the class is released): after this many failed register accesses in a row all further
    ones are skipped; after two failed bulk OUT writes the next RTW_TX_BLOCK_SECS seconds of
    writes are refused at once instead of each waiting for its own NAK timeout. */
@@ -217,7 +218,7 @@ struct RtwUnit
     ULONG              ru_NumNets;
     struct RtwBase    *ru_Base;
     struct PsdDevice  *ru_Device;
-    struct Library    *ru_PsdBase;  /* poseidon.library, opened by unit task */
+    struct Library    *ru_PsdBase;  /* USB stack library, opened by unit task */
     struct Task       *ru_Task;     /* unit task, NULL when not running */
     struct Task       *ru_ReadySigTask;
     BYTE               ru_ReadySignal;
@@ -613,7 +614,7 @@ void  rtw_rx_deliver(struct RtwUnit *u, UBYTE *eth, ULONG len);
 #define RTW_REORDER_TICK_MS 25
 #endif
 #define RTW_REORDER_TIMEOUT_TICKS 3
-/* unit task priority. 5 (the Poseidon subtask default, above applications) is
+/* unit task priority. 5 (the stack's subtask default, above applications) is
    needed: at 0 the task shares the CPU with running applications and the
    round trip grew from ~4 ms to 300 ms - 24 s (RtwBench ECHO) */
 /* One spatial stream: RX on path A only (path B is ~6 dB weaker on the
@@ -644,6 +645,14 @@ void rtw_dev_absent(struct RtwUnit *u, struct IOSana2Req *io);
 
 /* class.c */
 struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti);
+BOOL rtw_lib_init(struct RtwBase *nh);
+BOOL rtw_lib_expunge(struct RtwBase *nh);
+LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
+                  register struct TagItem *tags __asm("a1"), register struct RtwBase *nh __asm("a6"));
+LONG usbSetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
+                  register struct TagItem *tags __asm("a1"), register struct RtwBase *nh __asm("a6"));
+IPTR usbDoMethodA(register ULONG methodid __asm("d0"), register IPTR *methoddata __asm("a1"),
+                  register struct RtwBase *nh __asm("a6"));
 
 /* macinit.c */
 LONG rtw_mac_init(struct RtwUnit *u);
@@ -671,11 +680,14 @@ ULONG rtw_dma_probe_us(struct RtwUnit *u, APTR buf, ULONG len);
 void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs);
 void rtw_quiet_end(struct RtwUnit *u);
 
+#define RTW_VERSION  0
+#define RTW_REVISION 1
 extern const char rtw_libname[];
-/* Debug log: progress and diagnostic lines in Poseidon's log only when set
+extern const char rtw_idstring[];   /* $VER string, shared with the device */
+/* Debug log: progress and diagnostic lines in the stack's log only when set
    (ENV:rtw8822bu.debug at unit start, or RtwReg DEBUG ON|OFF). Warnings,
    errors and the few lines a user needs (bound/released, associated/left,
-   settings saved) are always logged. Uses the caller's poseidon base (ps). */
+   settings saved) are always logged. Uses the caller's stack base (ps). */
 extern UBYTE rtw_debug;
 #define RTW_DBG(...) \
     do { if(rtw_debug) psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, __VA_ARGS__); } while(0)
