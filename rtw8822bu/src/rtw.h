@@ -103,7 +103,7 @@ struct RtwCfg
     UBYTE rc_Version;
     UBYTE rc_Flags;
     UBYTE rc_SsidLen;
-    UBYTE rc_Reserved;
+    UBYTE rc_Channel;           /* where rc_Ssid was when stored: scanned first (0 = none) */
     UBYTE rc_Ssid[32];
     UBYTE rc_Bssid[6];
     UBYTE rc_Reserved2[2];
@@ -374,6 +374,8 @@ struct RtwUnit
     ULONG              ru_LedPkts, ru_LedWin;  /* channel of the last TX power log line, 0 = none */
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
+    char               ru_HintSsid[33]; /* last network joined and its channel: a join */
+    UBYTE              ru_HintChan;     /* scans that channel first (rtw_sta_join) */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
 
     /* WPA2-PSK (wpa.c) */
@@ -562,6 +564,7 @@ void rtw_sta_watchdog(struct RtwUnit *u);
 
 /* scan.c */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter);
+LONG rtw_scan_channels(struct RtwUnit *u, const char *ssid_filter, const UBYTE *chans, ULONG n);
 void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm);
 
 /* config.c */

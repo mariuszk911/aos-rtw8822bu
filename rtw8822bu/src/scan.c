@@ -96,8 +96,14 @@ static ULONG now_ticks(struct Library *DOSBase)
 #define SCAN_DIG_TICKS (TICKS_PER_SECOND / 10)    /* scan IGI check every ~100 ms */
 
 /* Full passive sweep; results in u->ru_Nets / u->ru_NumNets.
-   Blocks the unit task for the whole sweep (~19 s). */
+   Blocks the unit task for the whole sweep (~22 s). */
 LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
+{
+    return rtw_scan_channels(u, ssid_filter, scan_channels, sizeof(scan_channels));
+}
+
+/* Passive sweep of the given channels (the results replace the last ones). */
+LONG rtw_scan_channels(struct RtwUnit *u, const char *ssid_filter, const UBYTE *chans, ULONG n)
 {
     struct Library *DOSBase;
     ULONG c, t_start, frames0;
@@ -121,20 +127,20 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
     frames0 = u->ru_RxFrames;
     t_start = now_ticks(DOSBase);
 
-    for(c = 0; c < sizeof(scan_channels) && u->ru_RxRunning; c++)
+    for(c = 0; c < n && u->ru_RxRunning; c++)
     {
         ULONG t0, t, t_dig, dwell;
 
-        rtw_set_channel(u, scan_channels[c], RTW_CHANNEL_WIDTH_20);
+        rtw_set_channel(u, chans[c], RTW_CHANNEL_WIDTH_20);
         if(u->ru_RegErrors)
             break;
         /* frames still in flight were received on the previous channel */
         rtw_rx_poll(u);
-        rtw_dig_scan_channel(u, scan_channels[c]);
+        rtw_dig_scan_channel(u, chans[c]);
 
         /* dwell 1 s on 2.4 GHz (500 ms missed weak APs on a busy channel 1),
            250 ms on 5 GHz (beacon interval ~102 ms) */
-        dwell = IS_CH_2G_BAND(scan_channels[c]) ? TICKS_PER_SECOND : (TICKS_PER_SECOND / 4);
+        dwell = IS_CH_2G_BAND(chans[c]) ? TICKS_PER_SECOND : (TICKS_PER_SECOND / 4);
         t0 = now_ticks(DOSBase);
         t_dig = t0;
         while((t = now_ticks(DOSBase)) - t0 < dwell)
@@ -161,8 +167,8 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
         rtw_write32_set(u, REG_RCR, BIT(7));
 
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                   "Scan: %ld ms, %ld frames, %ld networks (total %ld xfers, %ld empty, %ld CRC, %ld C2H, %ld short, %ld bad)",
-                   (now_ticks(DOSBase) - t_start) * 1000 / TICKS_PER_SECOND,
+                   "Scan (%ld ch): %ld ms, %ld frames, %ld networks (total %ld xfers, %ld empty, %ld CRC, %ld C2H, %ld short, %ld bad)",
+                   n, (now_ticks(DOSBase) - t_start) * 1000 / TICKS_PER_SECOND,
                    u->ru_RxFrames - frames0, u->ru_NumNets,
                    u->ru_RxXfers, u->ru_RxEmpty, u->ru_RxCrc, u->ru_RxC2H, u->ru_RxShort, u->ru_RxBad);
     CloseLibrary(DOSBase);

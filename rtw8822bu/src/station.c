@@ -709,6 +709,8 @@ static void connected(struct RtwUnit *u)
     u->ru_BcnMiss = 0;
     u->ru_JoinState = STA_IDLE;
     u->ru_Associated = TRUE;
+    strcpy(u->ru_HintSsid, u->ru_CurNet.ssid);
+    u->ru_HintChan = u->ru_CurNet.channel;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
                    "Associated with '%s' (%02lx:%02lx:%02lx:%02lx:%02lx:%02lx), channel %ld, AID %ld, %ld dBm, %s %ld MHz.",
                    (STRPTR) u->ru_CurNet.ssid,
@@ -845,7 +847,7 @@ void rtw_sta_watchdog(struct RtwUnit *u)
 LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
 {
     struct Library *DOSBase;
-    struct RtwNet *net;
+    struct RtwNet *net = NULL;
     LONG ret = RTW_ETIMEOUT;
     UWORD tries;
     STRPTR phase = "authentication";
@@ -861,9 +863,25 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
     if(!u->ru_Nets || !(net = find_net(u, ssid, bssid)))
     {
         LONG err;
-        if((err = rtw_scan(u, ssid)))
-            return err;
-        if(!(net = find_net(u, ssid, bssid)))
+        UBYTE hint = 0;
+        ULONG sl = strlen(ssid);
+
+        /* where this network was last time: one channel (~1 s) before the
+           full sweep (~22 s) */
+        if(u->ru_HintChan && !strcmp(u->ru_HintSsid, ssid))
+            hint = u->ru_HintChan;
+        else if(u->ru_Cfg.rc_Channel && u->ru_Cfg.rc_SsidLen == sl && !memcmp(u->ru_Cfg.rc_Ssid, ssid, sl))
+            hint = u->ru_Cfg.rc_Channel;
+        if(hint && !rtw_scan_channels(u, ssid, &hint, 1) && !(net = find_net(u, ssid, bssid)))
+            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "'%s' not on channel %ld, full scan.",
+                           (STRPTR) ssid, (ULONG) hint);
+        if(!net)
+        {
+            if((err = rtw_scan(u, ssid)))
+                return err;
+            net = find_net(u, ssid, bssid);
+        }
+        if(!net)
         {
             psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Network '%s' not found.", (STRPTR) ssid);
             return RTW_ENOENT;

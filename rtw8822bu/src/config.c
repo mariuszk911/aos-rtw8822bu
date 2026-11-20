@@ -277,6 +277,7 @@ LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid)
     c.rc_SsidLen = net->ssid_len;
     memset(c.rc_Ssid, 0, sizeof(c.rc_Ssid));
     CopyMem((APTR) net->ssid, c.rc_Ssid, net->ssid_len);
+    c.rc_Channel = net->channel;
     memset(c.rc_Bssid, 0, 6);
     if(bssid)
     {
@@ -344,6 +345,7 @@ LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
         c.rc_SsidLen = net->ssid_len;
         memset(c.rc_Ssid, 0, sizeof(c.rc_Ssid));
         CopyMem((APTR) net->ssid, c.rc_Ssid, net->ssid_len);
+        c.rc_Channel = net->channel;
         memset(c.rc_Bssid, 0, 6);
         memset(c.rc_Pmk, 0, 32);
         if(u->ru_Wpa)
