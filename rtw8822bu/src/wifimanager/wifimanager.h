@@ -2,10 +2,11 @@
 #define RTW_WIFIMANAGER_H
 
 /* Built-in WiFi manager: per-device settings, auto-connect, settings window.
-   The driver calls in through these hooks only. */
+   The driver calls in through these functions only and does not touch ru_Wm. */
 
 #include <exec/types.h>
 #include <exec/libraries.h>
+#include <exec/tasks.h>
 
 struct RtwBase;
 struct RtwUnit;
@@ -33,8 +34,30 @@ struct RtwCfg
     UBYTE rc_Pmk[32];
 };
 
+/* per-adapter state of the manager, embedded in struct RtwUnit */
+struct RtwWm
+{
+    struct RtwCfg      wm_Cfg;          /* as last read from / written to the prefs */
+    BOOL               wm_CfgFound;     /* wm_Cfg came from the prefs, not defaults */
+    volatile BOOL      wm_CfgDirty;     /* prefs changed: re-read them (set by the class) */
+    BOOL               wm_AutoActive;   /* keep wm_AutoSsid connected */
+    BOOL               wm_AutoHold;     /* the user disconnected: don't reconnect */
+    BOOL               wm_AutoUsePmk;   /* join with wm_AutoPmk instead of ru_Passphrase */
+    BOOL               wm_AutoHasBssid;
+    char               wm_AutoSsid[33];
+    UBYTE              wm_AutoBssid[6];
+    UBYTE              wm_AutoPmk[32];
+    UWORD              wm_AutoWait;     /* watchdog ticks until the next attempt */
+    UWORD              wm_AutoDelay;    /* backoff in ticks, doubled per attempt */
+    struct Task       *wm_GUITask;      /* settings window process (gui.c) */
+};
+
 /* config.c */
 void rtw_cfg_load(struct RtwUnit *u, BOOL startup);
+void rtw_cfg_changed(struct RtwUnit *u);
+BOOL rtw_cfg_found(const struct RtwUnit *u);
+BOOL rtw_cfg_external(const struct RtwUnit *u);
+UBYTE rtw_cfg_channel_hint(const struct RtwUnit *u, const char *ssid);
 BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c);
 void rtw_cfg_tick(struct RtwUnit *u);
 BOOL rtw_cfg_poll(struct RtwUnit *u);
@@ -48,5 +71,6 @@ BOOL rtw_cfg_read_prefs(struct Library *psbase, const char *devid, struct RtwCfg
 
 /* gui.c */
 BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u);
+BOOL rtw_gui_running(const struct RtwUnit *u);
 
 #endif /* RTW_WIFIMANAGER_H */

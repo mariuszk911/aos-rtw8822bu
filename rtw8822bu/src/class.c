@@ -88,7 +88,7 @@ BOOL rtw_lib_expunge(struct RtwBase *nh)
     for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
         u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
         u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
-        if(u->ru_Task || u->ru_GUITask)
+        if(u->ru_Task || rtw_gui_running(u))
             return FALSE;
 
     while((u = (struct RtwUnit *) RemHead(&nh->rb_Units)))
@@ -377,9 +377,6 @@ static void rtwUnitTask(void)
 
             u->ru_Associated = FALSE;
             u->ru_JoinState = STA_IDLE;
-            u->ru_AutoActive = FALSE;
-            u->ru_AutoHold = FALSE;
-            u->ru_CfgDirty = FALSE;
             u->ru_TxRate = RTWTR_AUTO;
             if(u->ru_ChipUp)
             {
@@ -441,12 +438,7 @@ static void rtwUnitTask(void)
             {
                 BOOL busy = rtw_rx_poll(u) != 0;
 
-                if(u->ru_CfgDirty)
-                {
-                    u->ru_CfgDirty = FALSE;
-                    rtw_cfg_load(u, FALSE);
-                    busy = TRUE;            /* its register I/O may eat a TX completion's signal */
-                }
+                /* its register I/O may eat a TX completion's signal */
                 if(rtw_cfg_poll(u))
                     busy = TRUE;
                 if((io = (struct IOSana2Req *) GetMsg(port)))
@@ -768,7 +760,7 @@ LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm
     {
         if((ti = rtw_find_tag(UCBA_UsingDefaultCfg, tags)))
         {
-            *((IPTR *) ti->ti_Data) = !usbstruct || !((struct RtwUnit *) usbstruct)->ru_CfgFound;
+            *((IPTR *) ti->ti_Data) = !usbstruct || !rtw_cfg_found((struct RtwUnit *) usbstruct);
             count++;
         }
     }
@@ -825,7 +817,7 @@ IPTR usbDoMethodA(register ULONG methodid __asm("d0"), register IPTR *methoddata
             {
                 if(u->ru_Task)
                 {
-                    u->ru_CfgDirty = TRUE;
+                    rtw_cfg_changed(u);
                     Signal(u->ru_Task, 1L << u->ru_Unit.unit_MsgPort.mp_SigBit);
                 }
             }

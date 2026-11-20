@@ -864,14 +864,12 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
     {
         LONG err;
         UBYTE hint = 0;
-        ULONG sl = strlen(ssid);
-
         /* where this network was last time: one channel (~1 s) before the
            full sweep (~22 s) */
         if(u->ru_HintChan && !strcmp(u->ru_HintSsid, ssid))
             hint = u->ru_HintChan;
-        else if(u->ru_Cfg.rc_Channel && u->ru_Cfg.rc_SsidLen == sl && !memcmp(u->ru_Cfg.rc_Ssid, ssid, sl))
-            hint = u->ru_Cfg.rc_Channel;
+        else
+            hint = rtw_cfg_channel_hint(u, ssid);
         if(hint && !rtw_scan_channels(u, ssid, &hint, 1) && !(net = find_net(u, ssid, bssid)))
             RTW_DBG("'%s' not on channel %ld, full scan.",
                            (STRPTR) ssid, (ULONG) hint);

@@ -390,21 +390,7 @@ struct RtwUnit
     BOOL               ru_Scanning;
     const char        *ru_ScanSsid;     /* SSID filter or NULL */
 
-    /* settings and built-in connection manager (wifimanager/config.c) */
-    struct RtwCfg      ru_Cfg;          /* as last read from / written to the prefs */
-    BOOL               ru_CfgFound;     /* ru_Cfg came from the prefs, not defaults */
-    volatile BOOL      ru_CfgDirty;     /* prefs changed: re-read them (set by the class) */
-    BOOL               ru_AutoActive;   /* keep ru_AutoSsid connected */
-    BOOL               ru_AutoHold;     /* the user disconnected: don't reconnect */
-    BOOL               ru_AutoUsePmk;   /* join with ru_AutoPmk instead of ru_Passphrase */
-    BOOL               ru_AutoHasBssid;
-    char               ru_AutoSsid[33];
-    UBYTE              ru_AutoBssid[6];
-    UBYTE              ru_AutoPmk[32];
-    UWORD              ru_AutoWait;     /* watchdog ticks until the next attempt */
-    UWORD              ru_AutoDelay;    /* backoff in ticks, doubled per attempt */
-
-    struct Task       *ru_GUITask;      /* settings window process (wifimanager/gui.c) */
+    struct RtwWm       ru_Wm;           /* built-in WiFi manager (wifimanager/) */
 
     /* RX block-ack reordering per TID (rx.c) */
     struct RtwReorder *ru_Reorder[8];

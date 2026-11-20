@@ -562,7 +562,7 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
             CopyMem((APTR) ie, u->ru_ExtIe, ie[1] + 2);
             u->ru_ExtIeLen = ie[1] + 2;
             u->ru_ExtSupp = TRUE;
-            if(!(u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
+            if(!rtw_cfg_external(u))
                 psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
                                "External supplicant while the built-in manager is active "
                                "(\"Use External WirelessManager\" is off).");

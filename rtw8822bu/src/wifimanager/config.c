@@ -75,9 +75,9 @@ BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c)
     if(pic && psdAddCfgEntry(pic, (APTR) c))
     {
         /* the prefs change comes back as UCM_ConfigChangedEvent: with
-           ru_Cfg already equal to it, the reload does nothing */
-        CopyMem((APTR) c, &u->ru_Cfg, sizeof(*c));
-        u->ru_CfgFound = TRUE;
+           ru_Wm.wm_Cfg already equal to it, the reload does nothing */
+        CopyMem((APTR) c, &u->ru_Wm.wm_Cfg, sizeof(*c));
+        u->ru_Wm.wm_CfgFound = TRUE;
         ok = rtw_stack_save_prefs();
     }
     if(!ok)
@@ -87,10 +87,10 @@ BOOL rtw_cfg_save(struct RtwUnit *u, const struct RtwCfg *c)
 
 static void auto_start(struct RtwUnit *u)
 {
-    u->ru_AutoActive = TRUE;
-    u->ru_AutoHold = FALSE;
-    u->ru_AutoWait = 0;
-    u->ru_AutoDelay = 1;
+    u->ru_Wm.wm_AutoActive = TRUE;
+    u->ru_Wm.wm_AutoHold = FALSE;
+    u->ru_Wm.wm_AutoWait = 0;
+    u->ru_Wm.wm_AutoDelay = 1;
 }
 
 static BOOL connected_to(struct RtwUnit *u, const char *ssid)
@@ -103,15 +103,15 @@ static void aim_at_cfg(struct RtwUnit *u, const struct RtwCfg *c)
 {
     if(!(c->rc_Flags & RTWCF_AUTOCONNECT) || !c->rc_SsidLen)
         return;
-    CopyMem((APTR) c->rc_Ssid, u->ru_AutoSsid, c->rc_SsidLen);
-    u->ru_AutoSsid[c->rc_SsidLen] = 0;
-    u->ru_AutoHasBssid = (c->rc_Flags & RTWCF_BSSID) != 0;
-    CopyMem((APTR) c->rc_Bssid, u->ru_AutoBssid, 6);
-    u->ru_AutoUsePmk = (c->rc_Flags & RTWCF_PMK) != 0;
-    CopyMem((APTR) c->rc_Pmk, u->ru_AutoPmk, 32);
+    CopyMem((APTR) c->rc_Ssid, u->ru_Wm.wm_AutoSsid, c->rc_SsidLen);
+    u->ru_Wm.wm_AutoSsid[c->rc_SsidLen] = 0;
+    u->ru_Wm.wm_AutoHasBssid = (c->rc_Flags & RTWCF_BSSID) != 0;
+    CopyMem((APTR) c->rc_Bssid, u->ru_Wm.wm_AutoBssid, 6);
+    u->ru_Wm.wm_AutoUsePmk = (c->rc_Flags & RTWCF_PMK) != 0;
+    CopyMem((APTR) c->rc_Pmk, u->ru_Wm.wm_AutoPmk, 32);
     auto_start(u);
-    if(connected_to(u, u->ru_AutoSsid))
-        u->ru_AutoWait = 1;                         /* already there: just keep it */
+    if(connected_to(u, u->ru_Wm.wm_AutoSsid))
+        u->ru_Wm.wm_AutoWait = 1;                         /* already there: just keep it */
 }
 
 /* Read the prefs. At start-up, or when they changed, aim the connection
@@ -119,39 +119,75 @@ static void aim_at_cfg(struct RtwUnit *u, const struct RtwCfg *c)
 void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
 {
     struct RtwCfg c;
-    BOOL found = cfg_read(u, &c);
-    BOOL changed = memcmp(((UBYTE *) &c) + 8, ((UBYTE *) &u->ru_Cfg) + 8, sizeof(c) - 8) != 0;
+    BOOL found, changed;
 
-    CopyMem(&c, &u->ru_Cfg, sizeof(c));
+    if(startup)
+    {
+        u->ru_Wm.wm_AutoActive = FALSE;
+        u->ru_Wm.wm_AutoHold = FALSE;
+        u->ru_Wm.wm_CfgDirty = FALSE;
+    }
+    found = cfg_read(u, &c);
+    changed = memcmp(((UBYTE *) &c) + 8, ((UBYTE *) &u->ru_Wm.wm_Cfg) + 8, sizeof(c) - 8) != 0;
+
+    CopyMem(&c, &u->ru_Wm.wm_Cfg, sizeof(c));
     memset(&c, 0, sizeof(c));
-    u->ru_CfgFound = found;
+    u->ru_Wm.wm_CfgFound = found;
     if(!startup && !changed)
         return;
 
-    if(u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL)
+    if(u->ru_Wm.wm_Cfg.rc_Flags & RTWCF_EXTERNAL)
     {
-        if(u->ru_AutoActive)
+        if(u->ru_Wm.wm_AutoActive)
             RTW_DBG(
                            "External WirelessManager in charge, built-in manager off.");
-        u->ru_AutoActive = FALSE;
+        u->ru_Wm.wm_AutoActive = FALSE;
         return;
     }
-    aim_at_cfg(u, &u->ru_Cfg);
+    aim_at_cfg(u, &u->ru_Wm.wm_Cfg);
+}
+
+/* the prefs changed (UCM_ConfigChangedEvent, any task): rtw_cfg_poll()
+   re-reads them on the unit task */
+void rtw_cfg_changed(struct RtwUnit *u)
+{
+    u->ru_Wm.wm_CfgDirty = TRUE;
+}
+
+BOOL rtw_cfg_found(const struct RtwUnit *u)
+{
+    return u->ru_Wm.wm_CfgFound;
+}
+
+BOOL rtw_cfg_external(const struct RtwUnit *u)
+{
+    return (u->ru_Wm.wm_Cfg.rc_Flags & RTWCF_EXTERNAL) != 0;
+}
+
+/* channel the stored network was on, 0 if ssid is not the stored one */
+UBYTE rtw_cfg_channel_hint(const struct RtwUnit *u, const char *ssid)
+{
+    const struct RtwCfg *c = &u->ru_Wm.wm_Cfg;
+    ULONG sl = strlen(ssid);
+
+    if(c->rc_Channel && c->rc_SsidLen == sl && !memcmp(c->rc_Ssid, ssid, sl))
+        return c->rc_Channel;
+    return 0;
 }
 
 /* every RTW_WATCHDOG_SECS */
 void rtw_cfg_tick(struct RtwUnit *u)
 {
-    if(!u->ru_AutoActive || u->ru_AutoHold)
+    if(!u->ru_Wm.wm_AutoActive || u->ru_Wm.wm_AutoHold)
         return;
     if(u->ru_Associated)
     {
         if(u->ru_PortOpen)
-            u->ru_AutoDelay = 1;                    /* link fully up: retry at once next time */
+            u->ru_Wm.wm_AutoDelay = 1;                    /* link fully up: retry at once next time */
         return;
     }
-    if(u->ru_AutoWait)
-        u->ru_AutoWait--;
+    if(u->ru_Wm.wm_AutoWait)
+        u->ru_Wm.wm_AutoWait--;
 }
 
 /* From the unit task loop: join when the manager wants to. Blocks like
@@ -161,36 +197,42 @@ BOOL rtw_cfg_poll(struct RtwUnit *u)
     const UBYTE *bssid;
     LONG err;
 
-    if(!u->ru_AutoActive || u->ru_AutoHold || u->ru_AutoWait ||
+    if(u->ru_Wm.wm_CfgDirty)
+    {
+        u->ru_Wm.wm_CfgDirty = FALSE;
+        rtw_cfg_load(u, FALSE);
+        return TRUE;
+    }
+    if(!u->ru_Wm.wm_AutoActive || u->ru_Wm.wm_AutoHold || u->ru_Wm.wm_AutoWait ||
        u->ru_Associated || !u->ru_ChipUp || !u->ru_RxRunning ||
-       (u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
+       (u->ru_Wm.wm_Cfg.rc_Flags & RTWCF_EXTERNAL))
         return FALSE;
 
-    if(u->ru_AutoUsePmk)
+    if(u->ru_Wm.wm_AutoUsePmk)
     {
         /* the stored PMK stands in for the passphrase (wpa.c's cache) */
-        CopyMem(u->ru_AutoPmk, u->ru_Pmk, 32);
-        strcpy((char *) u->ru_PmkSsid, u->ru_AutoSsid);
+        CopyMem(u->ru_Wm.wm_AutoPmk, u->ru_Pmk, 32);
+        strcpy((char *) u->ru_PmkSsid, u->ru_Wm.wm_AutoSsid);
         u->ru_PmkPass[0] = 0;
         memset(u->ru_Passphrase, 0, sizeof(u->ru_Passphrase));
         u->ru_PmkValid = TRUE;
     }
     u->ru_ExtSupp = FALSE;
     u->ru_ExtIeLen = 0;
-    bssid = u->ru_AutoHasBssid ? u->ru_AutoBssid : NULL;
+    bssid = u->ru_Wm.wm_AutoHasBssid ? u->ru_Wm.wm_AutoBssid : NULL;
 
-    RTW_DBG("Auto-connecting to '%s'...", (STRPTR) u->ru_AutoSsid);
+    RTW_DBG("Auto-connecting to '%s'...", (STRPTR) u->ru_Wm.wm_AutoSsid);
     u->ru_Stats.Reconfigurations++;
-    err = rtw_sta_join(u, u->ru_AutoSsid, bssid);
+    err = rtw_sta_join(u, u->ru_Wm.wm_AutoSsid, bssid);
 
     /* next attempt (also after a link that drops before the handshake
        completes); rtw_cfg_tick() resets the delay once the port is open */
-    u->ru_AutoWait = u->ru_AutoDelay;
-    if(u->ru_AutoDelay < AUTO_MAX_DELAY)
-        u->ru_AutoDelay = u->ru_AutoDelay * 2 > AUTO_MAX_DELAY ? AUTO_MAX_DELAY : u->ru_AutoDelay * 2;
+    u->ru_Wm.wm_AutoWait = u->ru_Wm.wm_AutoDelay;
+    if(u->ru_Wm.wm_AutoDelay < AUTO_MAX_DELAY)
+        u->ru_Wm.wm_AutoDelay = u->ru_Wm.wm_AutoDelay * 2 > AUTO_MAX_DELAY ? AUTO_MAX_DELAY : u->ru_Wm.wm_AutoDelay * 2;
     if(err)
         psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname, "Auto-connect to '%s' failed (%ld), next try in %ld s.",
-                       (STRPTR) u->ru_AutoSsid, err, (ULONG) u->ru_AutoWait * RTW_WATCHDOG_SECS);
+                       (STRPTR) u->ru_Wm.wm_AutoSsid, err, (ULONG) u->ru_Wm.wm_AutoWait * RTW_WATCHDOG_SECS);
     return TRUE;
 }
 
@@ -198,35 +240,35 @@ BOOL rtw_cfg_poll(struct RtwUnit *u)
    that network connected with the credentials it was joined with. */
 void rtw_cfg_joined(struct RtwUnit *u, LONG err, const char *ssid, const UBYTE *bssid)
 {
-    if(u->ru_ExtSupp || (u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL))
+    if(u->ru_ExtSupp || (u->ru_Wm.wm_Cfg.rc_Flags & RTWCF_EXTERNAL))
     {
-        u->ru_AutoActive = FALSE;
+        u->ru_Wm.wm_AutoActive = FALSE;
         return;
     }
     if(err)
     {
         /* the join already dropped the old link: go back to the stored
            network (if auto-connect), not to nothing */
-        u->ru_AutoActive = FALSE;
-        aim_at_cfg(u, &u->ru_Cfg);
-        if(u->ru_AutoActive)
-            u->ru_AutoWait = 1;
+        u->ru_Wm.wm_AutoActive = FALSE;
+        aim_at_cfg(u, &u->ru_Wm.wm_Cfg);
+        if(u->ru_Wm.wm_AutoActive)
+            u->ru_Wm.wm_AutoWait = 1;
         return;
     }
-    strncpy(u->ru_AutoSsid, ssid, 32);
-    u->ru_AutoSsid[32] = 0;
-    u->ru_AutoHasBssid = bssid != NULL;
+    strncpy(u->ru_Wm.wm_AutoSsid, ssid, 32);
+    u->ru_Wm.wm_AutoSsid[32] = 0;
+    u->ru_Wm.wm_AutoHasBssid = bssid != NULL;
     if(bssid)
-        CopyMem((APTR) bssid, u->ru_AutoBssid, 6);
-    u->ru_AutoUsePmk = FALSE;                       /* ru_Passphrase stays as given */
+        CopyMem((APTR) bssid, u->ru_Wm.wm_AutoBssid, 6);
+    u->ru_Wm.wm_AutoUsePmk = FALSE;                       /* ru_Passphrase stays as given */
     auto_start(u);
-    u->ru_AutoWait = 1;
+    u->ru_Wm.wm_AutoWait = 1;
 }
 
 /* S2INFO_Disassociate: the user wants the link down */
 void rtw_cfg_left(struct RtwUnit *u)
 {
-    u->ru_AutoHold = TRUE;
+    u->ru_Wm.wm_AutoHold = TRUE;
 }
 
 /* RTWINFO_ExternalMgr */
@@ -234,7 +276,7 @@ LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external)
 {
     struct RtwCfg c;
 
-    CopyMem(&u->ru_Cfg, &c, sizeof(c));
+    CopyMem(&u->ru_Wm.wm_Cfg, &c, sizeof(c));
     if(external)
         c.rc_Flags |= RTWCF_EXTERNAL;
     else
@@ -245,9 +287,9 @@ LONG rtw_cfg_set_external(struct RtwUnit *u, BOOL external)
     if(!ok)
         return RTW_EINVAL;
     if(external)
-        u->ru_AutoActive = FALSE;
-    else if(!u->ru_AutoActive)
-        aim_at_cfg(u, &u->ru_Cfg);
+        u->ru_Wm.wm_AutoActive = FALSE;
+    else if(!u->ru_Wm.wm_AutoActive)
+        aim_at_cfg(u, &u->ru_Wm.wm_Cfg);
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Use External WirelessManager: %s.",
                    external ? (STRPTR) "on" : (STRPTR) "off");
     return RTW_OK;
@@ -269,7 +311,7 @@ LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid)
     if(u->ru_Wpa && !(u->ru_PmkValid && !strcmp((char *) u->ru_PmkSsid, net->ssid)))
         return RTW_EINVAL;
 
-    CopyMem(&u->ru_Cfg, &c, sizeof(c));
+    CopyMem(&u->ru_Wm.wm_Cfg, &c, sizeof(c));
     c.rc_ChunkID = AROS_LONG2BE(RTW_CFG_ID);
     c.rc_Length = AROS_LONG2BE(sizeof(c) - 8);
     c.rc_Version = RTW_CFG_VERSION;
@@ -308,7 +350,7 @@ LONG rtw_cfg_save_current(struct RtwUnit *u, const UBYTE *bssid)
    network, if there is one, stands in for it */
 void rtw_cfg_use_saved_key(struct RtwUnit *u, const char *ssid)
 {
-    const struct RtwCfg *c = &u->ru_Cfg;
+    const struct RtwCfg *c = &u->ru_Wm.wm_Cfg;
     ULONG n = strlen(ssid);
 
     if(u->ru_Passphrase[0] || !(c->rc_Flags & RTWCF_PMK) || c->rc_SsidLen != n || memcmp(c->rc_Ssid, ssid, n))
@@ -326,7 +368,7 @@ LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
     struct RtwCfg c;
     const struct RtwNet *net = &u->ru_CurNet;
 
-    CopyMem(&u->ru_Cfg, &c, sizeof(c));
+    CopyMem(&u->ru_Wm.wm_Cfg, &c, sizeof(c));
     c.rc_ChunkID = AROS_LONG2BE(RTW_CFG_ID);
     c.rc_Length = AROS_LONG2BE(sizeof(c) - 8);
     c.rc_Version = RTW_CFG_VERSION;
@@ -359,14 +401,14 @@ LONG rtw_cfg_save_settings(struct RtwUnit *u, ULONG flags)
         memset(&c, 0, sizeof(c));
         return RTW_EINVAL;
     }
-    memset(&c, 0, sizeof(c));                       /* ru_Cfg has it now */
+    memset(&c, 0, sizeof(c));                       /* ru_Wm.wm_Cfg has it now */
     if(flags & RTWSS_EXTERNAL)
-        u->ru_AutoActive = FALSE;
-    else if(!u->ru_AutoActive)
-        aim_at_cfg(u, &u->ru_Cfg);                  /* built-in mode switched on */
+        u->ru_Wm.wm_AutoActive = FALSE;
+    else if(!u->ru_Wm.wm_AutoActive)
+        aim_at_cfg(u, &u->ru_Wm.wm_Cfg);                  /* built-in mode switched on */
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Settings saved (external manager %s, auto-connect %s%s).",
                    (flags & RTWSS_EXTERNAL) ? (STRPTR) "on" : (STRPTR) "off",
                    (flags & RTWSS_AUTOCONNECT) ? (STRPTR) "on" : (STRPTR) "off",
-                   u->ru_Cfg.rc_SsidLen ? (STRPTR) ", network stored" : (STRPTR) "");
+                   u->ru_Wm.wm_Cfg.rc_SsidLen ? (STRPTR) ", network stored" : (STRPTR) "");
     return RTW_OK;
 }

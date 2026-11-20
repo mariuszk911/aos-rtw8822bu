@@ -1047,9 +1047,14 @@ static void rtwGuiTask(void)
     }
 
     Forbid();
-    u->ru_GUITask = NULL;
+    u->ru_Wm.wm_GUITask = NULL;
     nh->rb_Library.lib_OpenCnt--;
     /* exit in Forbid(): the class can't be expunged under our code */
+}
+
+BOOL rtw_gui_running(const struct RtwUnit *u)
+{
+    return u->ru_Wm.wm_GUITask != NULL;
 }
 
 /* UCM_OpenBindingCfgWindow / UCM_OpenCfgWindow */
@@ -1061,9 +1066,9 @@ BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u)
     if(!u)
         return FALSE;
     Forbid();
-    if(u->ru_GUITask)
+    if(u->ru_Wm.wm_GUITask)
     {
-        Signal(u->ru_GUITask, SIGBREAKF_CTRL_F);
+        Signal(u->ru_Wm.wm_GUITask, SIGBREAKF_CTRL_F);
         Permit();
         return TRUE;
     }
@@ -1071,7 +1076,7 @@ BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u)
     if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
         return FALSE;
     Forbid();
-    if(!u->ru_GUITask && (u->ru_GUITask = psdSpawnSubTask(RTW_CLASS_NAME " GUI", rtwGuiTask, u)))
+    if(!u->ru_Wm.wm_GUITask && (u->ru_Wm.wm_GUITask = psdSpawnSubTask(RTW_CLASS_NAME " GUI", rtwGuiTask, u)))
         ok = TRUE;
     Permit();
     CloseLibrary(ps);
