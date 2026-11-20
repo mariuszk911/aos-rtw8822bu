@@ -406,9 +406,10 @@ stack it builds both. Set `POSEIDON_SDK` to a Poseidon SDK tree with its generat
 headers and `NEPTUNE_SDK` to a Neptune source tree. The output goes to
 `rtw8822bu/build/poseidon/` and `rtw8822bu/build/neptune/`.
 
-The driver (chip and SANA-II) in `rtw8822bu/src/` and the built-in WiFi manager in
-`rtw8822bu/src/wifimanager/` are shared; each stack adds only its headers and names in
-`rtw8822bu/src/<stack>/`.
+The driver in `rtw8822bu/src/` (chip, SANA-II, connection keep-alive in `link.c`, stored
+settings in `settings.c`) and the settings window in `rtw8822bu/src/wifimanager/` are
+shared; each stack adds only its headers and names in `rtw8822bu/src/<stack>/`. The window
+talks to the driver only through `rtw8822bu.device`.
 
 ## License and credits
 

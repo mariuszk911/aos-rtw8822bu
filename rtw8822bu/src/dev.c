@@ -469,13 +469,13 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
     }
     /* private: "Use External WirelessManager" in the prefs */
     if((ti = rtw_find_tag(RTWINFO_ExternalMgr, tags)) &&
-       rtw_cfg_set_external(u, ti->ti_Data != 0))
+       rtw_link_set_external(u, ti->ti_Data != 0))
     {
         set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
         return;
     }
     if((ti = rtw_find_tag(RTWINFO_SaveSettings, tags)) &&
-       rtw_cfg_save_settings(u, ti->ti_Data))
+       rtw_link_save_settings(u, ti->ti_Data))
     {
         set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
         return;
@@ -531,7 +531,7 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
     }
     if(rtw_find_tag(S2INFO_Disassociate, tags))
     {
-        rtw_cfg_left(u);
+        rtw_link_left(u);
         rtw_sta_leave(u, TRUE);
         u->ru_Stats.Reconfigurations++;
         return;
@@ -562,7 +562,7 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
             CopyMem((APTR) ie, u->ru_ExtIe, ie[1] + 2);
             u->ru_ExtIeLen = ie[1] + 2;
             u->ru_ExtSupp = TRUE;
-            if(!rtw_cfg_external(u))
+            if(!rtw_link_external(u))
                 psdAddErrorMsg(RETURN_WARN, (STRPTR) rtw_libname,
                                "External supplicant while the built-in manager is active "
                                "(\"Use External WirelessManager\" is off).");
@@ -571,12 +571,12 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
 
     /* no passphrase set: the stored PMK of this network, if any */
     if(!u->ru_ExtSupp)
-        rtw_cfg_use_saved_key(u, (const char *) ti->ti_Data);
+        rtw_link_use_saved_key(u, (const char *) ti->ti_Data);
     u->ru_Stats.Reconfigurations++;
     err = rtw_sta_join(u, (const char *) ti->ti_Data, bssid);
-    rtw_cfg_joined(u, err, (const char *) ti->ti_Data, bssid);
+    rtw_link_joined(u, err, (const char *) ti->ti_Data, bssid);
     if(!err && (ti = rtw_find_tag(RTWINFO_SaveConfig, tags)) && ti->ti_Data &&
-       rtw_cfg_save_current(u, bssid))
+       rtw_link_save_current(u, bssid))
     {
         set_err(io, S2ERR_SOFTWARE, S2WERR_GENERIC_ERROR);
         return;

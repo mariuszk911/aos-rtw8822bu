@@ -54,7 +54,8 @@ endif
 # driver core, then the built-in WiFi manager (src/wifimanager)
 SRCS := class class_startup dev hal_usb mac fw macinit phy channel h2c scan \
 	rx tx station sec wpa crypto power dig tables_8822b efuse probe diag led \
-	$(addprefix wifimanager/,config gui mui_glue)
+	link settings \
+	$(addprefix wifimanager/,gui wm_presenter wm_model wm_view_mui mui_glue)
 OBJS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS)))
 
 SHELL_TOOLS := RtwScan RtwJoin RtwReg RtwBench
@@ -97,8 +98,9 @@ $(OBJ)/%.o: src/%.c $(STACK_HDRS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # the SDK's inline varargs MUI constructors are replaced by wifimanager/mui_glue.c
-$(OBJ)/wifimanager/gui.o $(OBJ)/wifimanager/mui_glue.o: OBJ_CFLAGS += -DNO_INLINE_STDARG
-$(OBJ)/wifimanager/gui.o: OBJ_CFLAGS += -Wno-discarded-qualifiers
+MUI_OBJS := $(addprefix $(OBJ)/wifimanager/,gui.o wm_view_mui.o mui_glue.o)
+$(MUI_OBJS): OBJ_CFLAGS += -DNO_INLINE_STDARG
+$(OBJ)/wifimanager/wm_view_mui.o: OBJ_CFLAGS += -Wno-discarded-qualifiers
 
 $(BUILD)/$(CLASS): $(OBJS)
 	$(CC) -m68020-60 -noixemul -nostartfiles -o $@.unstripped $^ -lmui -lamiga

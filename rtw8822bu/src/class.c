@@ -6,6 +6,7 @@
 #include "common.h"
 #include "rtw.h"
 #include "rtw8822bu.h"
+#include "wifimanager/wifimanager.h"
 
 #include <exec/execbase.h>
 #include <devices/timer.h>
@@ -88,7 +89,7 @@ BOOL rtw_lib_expunge(struct RtwBase *nh)
     for(u = (struct RtwUnit *) nh->rb_Units.lh_Head;
         u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
         u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
-        if(u->ru_Task || rtw_gui_running(u))
+        if(u->ru_Task || u->ru_GUITask)
             return FALSE;
 
     while((u = (struct RtwUnit *) RemHead(&nh->rb_Units)))
@@ -391,7 +392,7 @@ static void rtwUnitTask(void)
 #endif
             }
             /* settings; the built-in manager connects from the loop below */
-            rtw_cfg_load(u, TRUE);
+            rtw_link_load(u, TRUE);
 
             /* the stack had the unit online when the adapter went away */
             if(u->ru_WasOnline && u->ru_Configured && u->ru_ChipUp)
@@ -439,7 +440,7 @@ static void rtwUnitTask(void)
                 BOOL busy = rtw_rx_poll(u) != 0;
 
                 /* its register I/O may eat a TX completion's signal */
-                if(rtw_cfg_poll(u))
+                if(rtw_link_poll(u))
                     busy = TRUE;
                 if((io = (struct IOSana2Req *) GetMsg(port)))
                 {
@@ -458,7 +459,7 @@ static void rtwUnitTask(void)
                             rtw_led_tick(u);
                     } else {
                         rtw_sta_watchdog(u);
-                        rtw_cfg_tick(u);
+                        rtw_link_tick(u);
                         tr->tr_node.io_Command = TR_ADDREQUEST;
                         tr->tr_time.tv_secs = RTW_WATCHDOG_SECS;
                         tr->tr_time.tv_micro = 0;
@@ -715,6 +716,75 @@ static void usbReleaseDeviceBinding(struct RtwBase *nh, struct RtwUnit *u)
 }
 
 /* ------------------------------------------------------------------ */
+/* Settings window                                                     */
+
+/* TRUE if unit no. unit now belongs to an adapter other than devid */
+BOOL rtw_unit_taken(struct RtwBase *nh, ULONG unit, const char *devid)
+{
+    struct RtwUnit *u;
+    BOOL taken = FALSE;
+
+    Forbid();
+    for(u = (struct RtwUnit *) nh->rb_Units.lh_Head; u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ;
+        u = (struct RtwUnit *) u->ru_Unit.unit_MsgPort.mp_Node.ln_Succ)
+        if(u->ru_UnitNo == unit)
+        {
+            taken = u->ru_DevIDString[0] && strcmp(u->ru_DevIDString, devid);
+            break;
+        }
+    Permit();
+    return taken;
+}
+
+static void rtwGuiTask(void)
+{
+    struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
+    struct RtwBase *nh = u->ru_Base;
+    struct RtwGuiStart gs;
+
+    Forbid();
+    nh->rb_Library.lib_OpenCnt++;
+    Permit();
+
+    memset(&gs, 0, sizeof(gs));
+    gs.gs_Base = nh;
+    gs.gs_Unit = u->ru_UnitNo;
+    strncpy(gs.gs_DevID, u->ru_DevIDString, sizeof(gs.gs_DevID) - 1);
+    rtw_gui_main(&gs);
+
+    Forbid();
+    u->ru_GUITask = NULL;
+    nh->rb_Library.lib_OpenCnt--;
+    /* exit in Forbid(): the class can't be expunged under our code */
+}
+
+/* UCM_OpenBindingCfgWindow / UCM_OpenCfgWindow: one window per unit */
+static BOOL rtw_gui_open(struct RtwBase *nh, struct RtwUnit *u)
+{
+    struct Library *ps;
+    BOOL ok = FALSE;
+
+    if(!u)
+        return FALSE;
+    Forbid();
+    if(u->ru_GUITask)
+    {
+        Signal(u->ru_GUITask, SIGBREAKF_CTRL_F);
+        Permit();
+        return TRUE;
+    }
+    Permit();
+    if(!(ps = OpenLibrary(RTW_STACK_LIB, RTW_STACK_LIBVER)))
+        return FALSE;
+    Forbid();
+    if(!u->ru_GUITask && (u->ru_GUITask = psdSpawnSubTask(RTW_CLASS_NAME " GUI", rtwGuiTask, u)))
+        ok = TRUE;
+    Permit();
+    CloseLibrary(ps);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
 /* Library vectors                                                     */
 
 LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
@@ -760,7 +830,7 @@ LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm
     {
         if((ti = rtw_find_tag(UCBA_UsingDefaultCfg, tags)))
         {
-            *((IPTR *) ti->ti_Data) = !usbstruct || !rtw_cfg_found((struct RtwUnit *) usbstruct);
+            *((IPTR *) ti->ti_Data) = !usbstruct || !rtw_link_found((struct RtwUnit *) usbstruct);
             count++;
         }
     }
@@ -817,7 +887,7 @@ IPTR usbDoMethodA(register ULONG methodid __asm("d0"), register IPTR *methoddata
             {
                 if(u->ru_Task)
                 {
-                    rtw_cfg_changed(u);
+                    rtw_link_changed(u);
                     Signal(u->ru_Task, 1L << u->ru_Unit.unit_MsgPort.mp_SigBit);
                 }
             }

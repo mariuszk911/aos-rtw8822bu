@@ -88,7 +88,7 @@ struct RtwTxInfo
 /* station join state */
 enum { STA_IDLE, STA_AUTH_WAIT, STA_AUTH_OK, STA_ASSOC_WAIT, STA_ASSOC_OK, STA_FAILED };
 
-#include "wifimanager/wifimanager.h"
+#include "link.h"
 
 /* RX reordering of a block-ack session (mac80211 ieee80211_sta_manage_reorder_buf):
    MPDUs held by sequence number until the gaps before them are filled or
@@ -390,7 +390,8 @@ struct RtwUnit
     BOOL               ru_Scanning;
     const char        *ru_ScanSsid;     /* SSID filter or NULL */
 
-    struct RtwWm       ru_Wm;           /* built-in WiFi manager (wifimanager/) */
+    struct RtwLink     ru_Link;         /* connection keep-alive (link.c) */
+    struct Task       *ru_GUITask;      /* settings window process (class.c) */
 
     /* RX block-ack reordering per TID (rx.c) */
     struct RtwReorder *ru_Reorder[8];
@@ -596,6 +597,7 @@ void rtw_dev_absent(struct RtwUnit *u, struct IOSana2Req *io);
 /* class.c */
 struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti);
 BOOL rtw_lib_init(struct RtwBase *nh);
+BOOL rtw_unit_taken(struct RtwBase *nh, ULONG unit, const char *devid);
 BOOL rtw_lib_expunge(struct RtwBase *nh);
 LONG usbGetAttrsA(register ULONG type __asm("d0"), register APTR usbstruct __asm("a0"),
                   register struct TagItem *tags __asm("a1"), register struct RtwBase *nh __asm("a6"));

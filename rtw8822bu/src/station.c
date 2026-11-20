@@ -869,7 +869,7 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
         if(u->ru_HintChan && !strcmp(u->ru_HintSsid, ssid))
             hint = u->ru_HintChan;
         else
-            hint = rtw_cfg_channel_hint(u, ssid);
+            hint = rtw_link_channel_hint(u, ssid);
         if(hint && !rtw_scan_channels(u, ssid, &hint, 1) && !(net = find_net(u, ssid, bssid)))
             RTW_DBG("'%s' not on channel %ld, full scan.",
                            (STRPTR) ssid, (ULONG) hint);
