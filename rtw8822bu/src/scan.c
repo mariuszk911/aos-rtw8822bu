@@ -75,6 +75,7 @@ void rtw_scan_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
         if(ssid)
             CopyMem((APTR) ssid, n->ssid, ssid_len);
         n->ssid[ssid_len] = 0;
+        n->ie_full = ie_len;
         if(ie_len > RTW_MAX_IES)
             ie_len = RTW_MAX_IES;
         n->ie_len = ie_len;
@@ -100,7 +101,7 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
 {
     struct Library *DOSBase;
     ULONG c, t_start, frames0;
-    UBYTE home = u->ru_Channel;
+    UBYTE home = u->ru_Channel, home_bw = u->ru_ChanBw, home_idx = u->ru_ChanIdx;
 
     if(!u->ru_ChipUp || !u->ru_RxRunning)
         return RTW_EINVAL;
@@ -155,7 +156,7 @@ LONG rtw_scan(struct RtwUnit *u, const char *ssid_filter)
     rtw_dig_reset(u);                          /* rtw_ops_sw_scan_complete */
 
     if(home)
-        rtw_set_channel(u, home, RTW_CHANNEL_WIDTH_20);
+        rtw_set_channel_wide(u, home, home_bw, home_idx);
     if(u->ru_Associated)
         rtw_write32_set(u, REG_RCR, BIT(7));
 

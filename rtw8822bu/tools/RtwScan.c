@@ -40,10 +40,28 @@ static const char *security(const UBYTE *ies, UWORD capab)
     return "open";
 }
 
+/* IES: every element as "id len: bytes" (diagnosis of what an AP offers) */
+static void dump_ies(const UBYTE *ies)
+{
+    UWORD len = ies ? *(const UWORD *) ies : 0, i;
+    const UBYTE *p = ies ? ies + 2 : NULL, *end = p ? p + len : NULL;
+
+    Printf("  %ld bytes of elements\n", (ULONG) len);
+    for(; p && p + 2 <= end; p += 2 + p[1])
+    {
+        Printf("  %3ld %3ld:", (ULONG) p[0], (ULONG) p[1]);
+        for(i = 0; i < p[1] && p + 2 + i < end; i++)
+            Printf(" %02lx", (ULONG) p[2 + i]);
+        if(p + 2 + p[1] > end)
+            PutStr(" (cut)");
+        PutStr("\n");
+    }
+}
+
 int main(void)
 {
     struct RDArgs *rda;
-    ULONG args[3] = { 0, 0, 0 };
+    ULONG args[4] = { 0, 0, 0, 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0;
     struct MsgPort *port;
@@ -53,7 +71,7 @@ int main(void)
     struct TagItem filter[2];
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("DEVICE/K,UNIT/K/N,SSID/K", (LONG *) args, NULL)))
+    if(!(rda = ReadArgs("DEVICE/K,UNIT/K/N,SSID/K,IES/S", (LONG *) args, NULL)))
     {
         PrintFault(IoErr(), "RtwScan");
         return RETURN_FAIL;
@@ -111,6 +129,8 @@ int main(void)
                                    security((const UBYTE *) tag_data(t, S2INFO_InfoElements, 0),
                                             (UWORD) tag_data(t, S2INFO_Capabilities, 0)),
                                    ssid[0] ? ssid : "<hidden>");
+                            if(args[3])
+                                dump_ies((const UBYTE *) tag_data(t, S2INFO_InfoElements, 0));
                         }
                         rc = RETURN_OK;
                     } else {

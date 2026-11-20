@@ -54,7 +54,7 @@ struct RtwBufMan
 
 /* one scan result */
 #define RTW_MAX_NETS 48
-#define RTW_MAX_IES  512
+#define RTW_MAX_IES  1024    /* 802.11ac/ax APs send 400-700 bytes */
 struct RtwNet
 {
     UBYTE bssid[6];
@@ -66,6 +66,7 @@ struct RtwNet
     UWORD beacon_int;
     UWORD count;
     UWORD ie_len;
+    UWORD ie_full;                  /* length in the frame, before the RTW_MAX_IES cut */
     UBYTE ies[RTW_MAX_IES];
 };
 
@@ -78,6 +79,7 @@ struct RtwTxInfo
     BOOL  use_rate, en_hwseq, bmc, report;
     BOOL  ampdu_en;
     UBYTE ampdu_factor, ampdu_density;
+    UBYTE bw;                       /* RTW_CHANNEL_WIDTH_*: DATA_BW */
     UWORD seq;
     UBYTE sn;                       /* SW_DEFINE, echoed in the TX report */
 };
@@ -288,6 +290,7 @@ struct RtwUnit
     UBYTE              ru_AntennaTx;    /* BB_PATH_* */
     UBYTE              ru_AntennaRx;
     UBYTE              ru_Channel;      /* current channel, 0 = not set */
+    UBYTE              ru_ChanBw, ru_ChanIdx; /* width and primary index set with it */
     UBYTE              ru_DefaultOfdmIndex;
     UBYTE              ru_IgiInit;
     UBYTE              ru_H2CBox;       /* next H2C mailbox */
@@ -340,6 +343,8 @@ struct RtwUnit
     UWORD              ru_TxSeq;        /* software sequence number for data frames */
     BOOL               ru_Qos;          /* WMM association: QoS data frames */
     BOOL               ru_Ht;           /* HT (802.11n) association */
+    BOOL               ru_Vht;          /* VHT (802.11ac) association, 5 GHz only */
+    UBYTE              ru_BwMode;       /* RTW_CHANNEL_WIDTH_* of the association */
     UBYTE              ru_PhyLog;       /* watchdog ticks left with RX counter logging */
     UBYTE              ru_IgiFixed;     /* debug: DIG off, IGI held at this value */
     UBYTE              ru_QuietTicks;   /* debug: watchdog ticks left in a quiet window */
@@ -520,6 +525,7 @@ void rtw_fw_do_iqk(struct RtwUnit *u);
 
 /* channel.c */
 void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw);
+void rtw_set_channel_wide(struct RtwUnit *u, UBYTE center, UBYTE bw, UBYTE primary_idx);
 
 /* tx.c */
 LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *frame, ULONG len);

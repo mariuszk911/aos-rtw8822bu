@@ -64,6 +64,7 @@ static UBYTE *tx_prepare(const struct RtwTxInfo *ti, UBYTE *buf, const UBYTE *fr
     put_le32(d + 12, (ti->use_rate ? BIT(8) : 0) | (ti->use_rate ? BIT(10) : 0) |
                      ((ULONG) (ti->ampdu_factor & 0x1f) << 17));   /* MAX_AGG_NUM */
     put_le32(d + 16, ti->rate & 0x7f);
+    put_le32(d + 20, (ULONG) (ti->bw & 3) << 5);                  /* DATA_BW */
     put_le32(d + 24, ti->sn);                                     /* SW_DEFINE */
     put_le32(d + 28, 1UL << 24);                                  /* DMA_TXAGG_NUM */
     put_le32(d + 32, ti->en_hwseq ? BIT(15) : 0);
@@ -434,6 +435,7 @@ LONG rtw_tx_data(struct RtwUnit *u, const UBYTE *da, UWORD type, ULONG plen)
     ti.macid = 0;
     ti.rate_id = u->ru_RateId;
     ti.rate = DESC_RATE6M;
+    ti.bw = u->ru_BwMode;
     if(u->ru_TxRate != RTWTR_AUTO)              /* debug: fixed rate, no fallback */
     {
         ti.use_rate = TRUE;

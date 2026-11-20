@@ -29,10 +29,18 @@
 #define RA_MASK_CCK_IN_HT     0x00005
 #define RA_MASK_OFDM_IN_HT_2G 0x00010
 #define RA_MASK_OFDM_IN_HT_5G 0x00030
+#define RA_MASK_VHT_RATES_2SS 0xffff000UL     /* VHT MCS 0-9, 1SS at bit 12, 2SS at bit 22 */
+#define RA_MASK_OFDM_IN_VHT   0x00010
 
 #define WLAN_EID_HT_CAP       45
+#define WLAN_EID_HT_OP        61
+#define WLAN_EID_VHT_CAP      191
+#define WLAN_EID_VHT_OP       192
 #define WLAN_EID_VENDOR       221
+#define HT_CAP_WIDTH_40       0x0002
 #define HT_CAP_SGI_20         0x0020
+#define HT_CAP_SGI_40         0x0040
+#define VHT_CAP_SGI_80        0x0020
 
 #define RCR_CBSSID_BCN  BIT(7)
 #define RCR_CBSSID_DATA BIT(6)
@@ -149,8 +157,11 @@ static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
     UWORD cap = 0x000c | HT_CAP_SGI_20 | 0x0100;
     ULONG n = 0;
 
+    /* 20/40 MHz on 5 GHz only (no 20/40 coexistence handling on 2.4 GHz) */
+    if(!IS_CH_2G_BAND(u->ru_CurNet.channel) && !(u->ru_HtLimit & RTWHT_20MHZ))
+        cap |= HT_CAP_WIDTH_40 | HT_CAP_SGI_40;
     if(u->ru_HtLimit & RTWHT_NO_SGI)
-        cap &= ~HT_CAP_SGI_20;
+        cap &= ~(HT_CAP_SGI_20 | HT_CAP_SGI_40);
     if(u->ru_HtLimit & RTWHT_NO_STBC)
         cap &= ~0x0300;
 
@@ -167,9 +178,93 @@ static ULONG put_ht_cap(struct RtwUnit *u, UBYTE *f)
     return n + 7;
 }
 
+/* the AP's VHT capabilities element (12 bytes of payload), if any */
+static const UBYTE *net_vht_cap(const struct RtwNet *net)
+{
+    const UBYTE *ie = net_ie(net, WLAN_EID_VHT_CAP);
+
+    return ie && ie[1] >= 12 ? ie + 2 : NULL;
+}
+
+/* number of spatial streams we use with this AP */
+static BOOL two_streams(struct RtwUnit *u)
+{
+    return u->ru_RfPaths > 1 && !RTW_ONE_STREAM && !(u->ru_HtLimit & RTWHT_1SS);
+}
+
+/* VHT capabilities we announce (rtw_init_vht_cap for the 8822B, without
+   beamformee, +HTC-VHT and RX LDPC, which this driver does not set up):
+   3895-byte MPDUs (what our RX path stitches), short GI 80, RX STBC 1,
+   TX STBC with 2 paths, 64 KB A-MPDUs (as in our HT capabilities),
+   MCS 0-9 for each stream. */
+static ULONG put_vht_cap(struct RtwUnit *u, UBYTE *f)
+{
+    ULONG cap = VHT_CAP_SGI_80 | 0x0100 | (3UL << 23);
+    UWORD map = two_streams(u) ? 0xfffa : 0xfffe, high = two_streams(u) ? 780 : 390;
+    ULONG n = 0;
+
+    if(u->ru_RfPaths > 1)
+        cap |= 0x0080;
+    if(u->ru_HtLimit & RTWHT_NO_SGI)
+        cap &= ~VHT_CAP_SGI_80;
+    if(u->ru_HtLimit & RTWHT_NO_STBC)
+        cap &= ~0x0780;
+
+    f[n++] = WLAN_EID_VHT_CAP;
+    f[n++] = 12;
+    f[n++] = cap; f[n++] = cap >> 8; f[n++] = cap >> 16; f[n++] = cap >> 24;
+    f[n++] = map; f[n++] = map >> 8; f[n++] = high; f[n++] = high >> 8;     /* RX */
+    f[n++] = map; f[n++] = map >> 8; f[n++] = high; f[n++] = high >> 8;     /* TX */
+    return n;
+}
+
+/* Channel width of the association (rtw_get_channel_params /
+   rtw_update_channel): 40 MHz from the AP's HT operation element, 80 MHz
+   from its VHT operation element, 5 GHz only. Sets ru_BwMode and returns
+   the center channel; *idx gets the primary's place (RTW_SC_20_*). */
+static UBYTE pick_width(struct RtwUnit *u, const struct RtwNet *net, UBYTE *idx)
+{
+    const UBYTE *hto = net_ie(net, WLAN_EID_HT_OP), *vho = net_ie(net, WLAN_EID_VHT_OP);
+    UBYTE pri = net->channel, center = pri;
+
+    u->ru_BwMode = RTW_CHANNEL_WIDTH_20;
+    *idx = RTW_SC_DONT_CARE;
+    if(!u->ru_Ht || IS_CH_2G_BAND(pri) || (u->ru_HtLimit & RTWHT_20MHZ))
+        return pri;
+    /* HT operation: primary channel, secondary offset (1 above, 3 below),
+       STA channel width (bit 2) */
+    if(!hto || hto[1] < 22 || hto[2] != pri || !(hto[3] & 0x04) ||
+       ((hto[3] & 3) != 1 && (hto[3] & 3) != 3))
+        return pri;
+    center = (hto[3] & 3) == 1 ? pri + 2 : pri - 2;
+    u->ru_BwMode = RTW_CHANNEL_WIDTH_40;
+    *idx = pri > center ? RTW_SC_20_UPPER : RTW_SC_20_LOWER;
+
+    /* VHT operation: width 1 = 80 MHz or more, segment 0 = center of the
+       80 MHz holding the primary; width 2 (old 160 MHz encoding) gives the
+       160 MHz center there. 160 and 80+80 run as 80 MHz. */
+    if(u->ru_Vht && vho && vho[1] >= 5 && vho[2] >= 1 && vho[3])
+    {
+        UBYTE c = vho[3];
+
+        if(vho[2] == 2)
+            c = pri < c ? c - 8 : c + 8;
+        if(pri + 6 >= c && pri <= c + 6 && ((pri - c) & 3) == 2)
+        {
+            center = c;
+            u->ru_BwMode = RTW_CHANNEL_WIDTH_80;
+            if(pri > c)
+                *idx = pri - c == 2 ? RTW_SC_20_UPPER : RTW_SC_20_UPMOST;
+            else
+                *idx = c - pri == 2 ? RTW_SC_20_LOWER : RTW_SC_20_LOWEST;
+        }
+    }
+    return center;
+}
+
 static LONG send_assoc_req(struct RtwUnit *u)
 {
-    UBYTE f[24 + 4 + 34 + 10 + 6 + sizeof(u->ru_RsnIe) + 28 + 9];
+    UBYTE f[24 + 4 + 34 + 10 + 6 + sizeof(u->ru_RsnIe) + 28 + 14 + 3 + 9];
     struct RtwNet *net = &u->ru_CurNet;
     ULONG n = mgmt_header(u, f, 0x0);
     UWORD capab, i, first, count;
@@ -205,6 +300,17 @@ static LONG send_assoc_req(struct RtwUnit *u)
     }
     if(u->ru_Ht)
         n += put_ht_cap(u, f + n);
+    if(u->ru_Vht)
+        n += put_vht_cap(u, f + n);
+    if(u->ru_Vht && u->ru_BwMode != RTW_CHANNEL_WIDTH_80)
+    {
+        /* Operating Mode Notification: a VHT station supports 80 MHz by
+           definition, so a narrower width (HTLIMIT 128, an AP at 40 MHz)
+           must be announced or the AP keeps sending 80 MHz frames */
+        f[n++] = 199;
+        f[n++] = 1;
+        f[n++] = (u->ru_BwMode & 3) | ((two_streams(u) ? 1 : 0) << 4);
+    }
     if(u->ru_Qos)
     {
         /* WMM information element, no U-APSD */
@@ -361,19 +467,22 @@ void rtw_sta_rx_mgmt(struct RtwUnit *u, const UBYTE *hdr, ULONG len, LONG dbm)
             else
             {
                 const UBYTE *ie = body + 6, *end = body + blen;
-                BOOL wmm = FALSE, ht = FALSE;
+                BOOL wmm = FALSE, ht = FALSE, vht = FALSE;
 
                 /* QoS/HT only if the AP confirms them in its response */
                 for(; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1])
                 {
                     if(ie[0] == WLAN_EID_HT_CAP)
                         ht = TRUE;
+                    else if(ie[0] == WLAN_EID_VHT_CAP)
+                        vht = TRUE;
                     else if(ie[0] == WLAN_EID_VENDOR && ie[1] >= 7 && ie[2] == 0x00 &&
                             ie[3] == 0x50 && ie[4] == 0xf2 && ie[5] == 0x02 && ie[6] <= 1)
                         wmm = TRUE;
                 }
                 u->ru_Qos = u->ru_Qos && wmm;
                 u->ru_Ht = u->ru_Ht && wmm && ht;
+                u->ru_Vht = u->ru_Vht && u->ru_Ht && vht;
                 u->ru_Aid = (body[4] | (body[5] << 8)) & 0x3fff;
                 u->ru_JoinState = STA_ASSOC_OK;
             }
@@ -457,13 +566,33 @@ static ULONG ap_rate_mask(const struct RtwNet *net)
     return mask;
 }
 
-/* rtw_update_sta_info() + rtw_fw_send_ra_info(): legacy or HT 20 MHz */
+/* rtw_update_sta_info() + rtw_fw_send_ra_info(): legacy, HT or VHT */
 static void send_ra_info(struct RtwUnit *u)
 {
     ULONG mask = u->ru_RaMask, rate_id, sgi = 0;
     const UBYTE *ht = u->ru_Ht ? net_ht_cap(&u->ru_CurNet) : NULL;
+    const UBYTE *vht = u->ru_Vht ? net_vht_cap(&u->ru_CurNet) : NULL;
 
-    if(ht)
+    if(vht)
+    {
+        /* get_vht_ra_mask: the AP's RX MCS map, 2 bits per stream
+           (0 = MCS 0-7, 1 = 0-8, 2 = 0-9, 3 = none) */
+        UWORD map = vht[4] | (vht[5] << 8);
+        static const UWORD vmask[4] = { 0x0ff, 0x1ff, 0x3ff, 0 };
+        BOOL two = ((map >> 2) & 3) != 3 && two_streams(u) && !RTW_TX_1SS;
+
+        mask |= (ULONG) vmask[map & 3] << 12;
+        if(two)
+            mask |= (ULONG) vmask[(map >> 2) & 3] << 22;
+        mask &= RA_MASK_VHT_RATES_2SS | RA_MASK_OFDM_IN_VHT;
+        rate_id = two ? RTW_RATEID_ARFR0_AC_2SS : RTW_RATEID_ARFR1_AC_1SS;
+        if(u->ru_BwMode == RTW_CHANNEL_WIDTH_80)
+            sgi = (vht[0] & VHT_CAP_SGI_80) ? BIT(23) : 0;
+        else if(ht)
+            sgi = ((ht[0] | (ht[1] << 8)) &
+                   (u->ru_BwMode == RTW_CHANNEL_WIDTH_40 ? HT_CAP_SGI_40 : HT_CAP_SGI_20)) ? BIT(23) : 0;
+    }
+    else if(ht)
     {
         /* the AP's RX MCS set, at most as many streams as we have paths */
         BOOL two = ht[4] != 0 && u->ru_RfPaths > 1 && !RTW_ONE_STREAM && !RTW_TX_1SS;
@@ -477,7 +606,8 @@ static void send_ra_info(struct RtwUnit *u)
             mask &= RA_MASK_HT_RATES_2SS | RA_MASK_OFDM_IN_HT_5G;
             rate_id = two ? RTW_RATEID_GN_N2SS : RTW_RATEID_GN_N1SS;
         }
-        if((ht[0] | (ht[1] << 8)) & HT_CAP_SGI_20)
+        if((ht[0] | (ht[1] << 8)) &
+           (u->ru_BwMode == RTW_CHANNEL_WIDTH_40 ? HT_CAP_SGI_40 : HT_CAP_SGI_20))
             sgi = BIT(23);
     }
     else if(!IS_CH_2G_BAND(u->ru_CurNet.channel))
@@ -493,7 +623,9 @@ static void send_ra_info(struct RtwUnit *u)
     u->ru_RateId = rate_id;
     u->ru_RaMask = mask;
     rtw_h2c_mailbox(u, H2C_CMD_RA_INFO | (0UL << 8) /* macid */ | (rate_id << 16) |
-                       (1UL << 21) /* init RA level */ | sgi | BIT(30) /* disable PT */,
+                       (1UL << 21) /* init RA level */ | sgi |
+                       ((ULONG) (u->ru_BwMode & 3) << 24) | (vht ? 1UL << 28 : 0) |
+                       BIT(30) /* disable PT */,
                     mask);
 }
 
@@ -525,6 +657,23 @@ static void connected(struct RtwUnit *u)
        the channel would otherwise cost one USB transfer per frame) */
     rtw_write32_set(u, REG_RCR, RCR_CBSSID_BCN | RCR_CBSSID_DATA);
     data_filter(u, TRUE);
+
+    /* the AP refused HT (or VHT) in its response: 20 MHz */
+    if(!u->ru_Ht && u->ru_BwMode != RTW_CHANNEL_WIDTH_20)
+    {
+        u->ru_BwMode = RTW_CHANNEL_WIDTH_20;
+        rtw_set_channel(u, u->ru_CurNet.channel, RTW_CHANNEL_WIDTH_20);
+    }
+    else if(!u->ru_Vht && u->ru_BwMode == RTW_CHANNEL_WIDTH_80)
+    {
+        UBYTE c = u->ru_CurNet.channel;
+        const UBYTE *hto = net_ie(&u->ru_CurNet, WLAN_EID_HT_OP);
+        BOOL above = hto && (hto[3] & 3) == 1;
+
+        u->ru_BwMode = RTW_CHANNEL_WIDTH_40;
+        rtw_set_channel_wide(u, above ? c + 2 : c - 2, RTW_CHANNEL_WIDTH_40,
+                             above ? RTW_SC_20_LOWER : RTW_SC_20_UPPER);
+    }
 
     /* rtw_sta_add(): RA info, then media status connect for MAC ID 0 */
     u->ru_RaMask = ap_rate_mask(&u->ru_CurNet);
@@ -561,12 +710,13 @@ static void connected(struct RtwUnit *u)
     u->ru_JoinState = STA_IDLE;
     u->ru_Associated = TRUE;
     psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
-                   "Associated with '%s' (%02lx:%02lx:%02lx:%02lx:%02lx:%02lx), channel %ld, AID %ld, %ld dBm, %s.",
+                   "Associated with '%s' (%02lx:%02lx:%02lx:%02lx:%02lx:%02lx), channel %ld, AID %ld, %ld dBm, %s %ld MHz.",
                    (STRPTR) u->ru_CurNet.ssid,
                    (ULONG) u->ru_Bssid[0], (ULONG) u->ru_Bssid[1], (ULONG) u->ru_Bssid[2],
                    (ULONG) u->ru_Bssid[3], (ULONG) u->ru_Bssid[4], (ULONG) u->ru_Bssid[5],
                    (ULONG) u->ru_CurNet.channel, (ULONG) u->ru_Aid, (LONG) u->ru_CurNet.dbm,
-                   u->ru_Ht ? (STRPTR) "HT" : u->ru_Qos ? (STRPTR) "WMM" : (STRPTR) "legacy");
+                   u->ru_Vht ? (STRPTR) "VHT" : u->ru_Ht ? (STRPTR) "HT" : u->ru_Qos ? (STRPTR) "WMM" : (STRPTR) "legacy",
+                   (ULONG) (20 << u->ru_BwMode));
     /* with WPA2 the link is usable only after the 4-way handshake (wpa.c) */
     if(!u->ru_Wpa || u->ru_ExtSupp)
         rtw_dev_event(u, S2EVENT_CONNECT);
@@ -598,6 +748,12 @@ void rtw_sta_leave(struct RtwUnit *u, BOOL deauth)
     memset(u->ru_Bssid, 0, 6);
     write_addr(u, PORT0_BSSID, u->ru_Bssid);
     u->ru_Aid = 0;
+    u->ru_Vht = FALSE;
+    if(was && u->ru_BwMode != RTW_CHANNEL_WIDTH_20)
+    {
+        u->ru_BwMode = RTW_CHANNEL_WIDTH_20;
+        rtw_set_channel(u, u->ru_CurNet.channel, RTW_CHANNEL_WIDTH_20);
+    }
     if(was)
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Left '%s'.", (STRPTR) u->ru_CurNet.ssid);
@@ -722,13 +878,45 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
     if(!(DOSBase = OpenLibrary("dos.library", 39)))
         return RTW_EINVAL;
 
+    {
+        /* the AP's element IDs (bring-up aid: what decides HT/VHT/WMM) */
+        char ids[160];
+        const UBYTE *ie = net->ies, *end = net->ies + net->ie_len;
+        ULONG k = 0;
+
+        for(; ie + 2 <= end && ie + 2 + ie[1] <= end && k < sizeof(ids) - 5; ie += 2 + ie[1])
+        {
+            UBYTE id = ie[0], d = 100;
+
+            if(k)
+                ids[k++] = ' ';
+            for(; d; d /= 10)
+                if(id >= d || d == 1)
+                    ids[k++] = '0' + (id / d) % 10;
+        }
+        ids[k] = 0;
+        psdAddErrorMsg(net->ie_full > net->ie_len ? RETURN_WARN : RETURN_OK, (STRPTR) rtw_libname,
+                       "AP '%s' IEs: %ld of %ld bytes: %s", (STRPTR) net->ssid,
+                       (ULONG) net->ie_len, (ULONG) net->ie_full, (STRPTR) ids);
+    }
     CopyMem(net, &u->ru_CurNet, sizeof(*net));
     CopyMem(net->bssid, u->ru_Bssid, 6);
     /* WMM when the AP offers it (QoS data, per-TID duplicate detection at
        the AP); HT only together with WMM, as 802.11n requires */
-    u->ru_Qos = net_has_wmm(net);
+    /* WMM when the AP offers it. An HT AP is a QoS AP, and some send WMM
+       only in probe responses, which our passive scan never sees (AP-5G:
+       HT + VHT80 beacons without WMM), so HT counts too; the association
+       response decides (rtw_sta_rx_mgmt). */
+    u->ru_Qos = net_has_wmm(net) || (net_ht_cap(net) != NULL && !(u->ru_HtLimit & RTWHT_OFF));
     u->ru_Ht = u->ru_Qos && net_ht_cap(net) != NULL && !(u->ru_HtLimit & RTWHT_OFF);
-    rtw_set_channel(u, net->channel, RTW_CHANNEL_WIDTH_20);
+    /* VHT on 5 GHz only, as rtw88 registers it */
+    u->ru_Vht = u->ru_Ht && !IS_CH_2G_BAND(net->channel) && net_vht_cap(net) != NULL &&
+                !(u->ru_HtLimit & RTWHT_NO_VHT);
+    {
+        UBYTE idx, center = pick_width(u, net, &idx);
+
+        rtw_set_channel_wide(u, center, u->ru_BwMode, idx);
+    }
     /* calibrate on the operating channel before talking to the AP
        (rtw88: need_rfk -> mgd_prepare_tx -> phy_calibration) */
     rtw_do_iqk(u);
@@ -799,6 +987,12 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
         u->ru_JoinState = STA_IDLE;
         memset(u->ru_Bssid, 0, 6);
         write_addr(u, PORT0_BSSID, u->ru_Bssid);
+        u->ru_Vht = FALSE;
+        if(u->ru_BwMode != RTW_CHANNEL_WIDTH_20 && !u->ru_Associated)
+        {
+            u->ru_BwMode = RTW_CHANNEL_WIDTH_20;
+            rtw_set_channel(u, u->ru_CurNet.channel, RTW_CHANNEL_WIDTH_20);
+        }
     }
     return ret;
 }

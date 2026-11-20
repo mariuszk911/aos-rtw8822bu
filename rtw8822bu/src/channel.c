@@ -243,11 +243,17 @@ extern void rtw8822b_toggle_igi(struct RtwUnit *u);
 extern void rtw8822b_set_channel_cca(struct RtwUnit *u, UBYTE channel, UBYTE bw);
 extern void rtw8822b_set_channel_rfe_ifem(struct RtwUnit *u, UBYTE channel);
 
-/* rtw8822b_set_channel(), primary channel index = 0 for 20 MHz */
+/* rtw8822b_set_channel() at 20 MHz (primary channel index 0) */
 void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw)
 {
-    UBYTE primary_idx = 0;
+    rtw_set_channel_wide(u, channel, bw, RTW_SC_DONT_CARE);
+}
 
+/* rtw8822b_set_channel(): channel is the center channel of the whole
+   width, primary_idx where the 20 MHz primary lies in it (RTW_SC_20_*,
+   as rtw_update_channel computes it) */
+void rtw_set_channel_wide(struct RtwUnit *u, UBYTE channel, UBYTE bw, UBYTE primary_idx)
+{
     rtw8822b_set_channel_bb(u, channel, bw, primary_idx);
     rtw_set_channel_mac(u, channel, bw, primary_idx);
     if(!rtw8822b_set_channel_rf(u, channel, bw))
@@ -260,5 +266,7 @@ void rtw_set_channel(struct RtwUnit *u, UBYTE channel, UBYTE bw)
     rtw8822b_set_channel_cca(u, channel, bw);
     rtw8822b_set_channel_rfe_ifem(u, channel);
     u->ru_Channel = channel;
+    u->ru_ChanBw = bw;
+    u->ru_ChanIdx = primary_idx;
     rtw_set_tx_power(u, channel);
 }

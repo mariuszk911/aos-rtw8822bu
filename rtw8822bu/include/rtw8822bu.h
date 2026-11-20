@@ -65,6 +65,8 @@
 #define RTWHT_OFF           0x08
 #define RTWHT_NO_CCK        0x10    /* OFDM rates only in supported rates (as Linux sends) */
 #define RTWHT_DECLINE_BA    0x20    /* decline the AP's ADDBA (no RX A-MPDU), the old behaviour */
+#define RTWHT_NO_VHT        0x40    /* no VHT (802.11ac) on 5 GHz: HT only */
+#define RTWHT_20MHZ         0x80    /* 20 MHz only: no 40/80 MHz on 5 GHz */
 
 /* ULONG (flags << 16) | seconds: debug, find what costs CPU while idle.
    Writes a diag dump (WORK:rtw_stall.txt) that closes the CPU histogram
