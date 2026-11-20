@@ -583,7 +583,11 @@ int main(void)
             wio->ios2_Req.io_Command = S2_GETNETWORKINFO;
             wio->ios2_Data = pool;
             wio->ios2_StatData = NULL;
-            if(!DoIO((struct IORequest *) wio) && wio->ios2_StatData)
+            const UBYTE *b;
+
+            if(!DoIO((struct IORequest *) wio) && wio->ios2_StatData &&
+               (b = (const UBYTE *) tag_data(wio->ios2_StatData, S2INFO_BSSID, 0)) &&
+               (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]))   /* all zero: not associated */
             {
                 struct TagItem *t = wio->ios2_StatData;
                 Printf("Link: '%s', channel %ld\n", (STRPTR) tag_data(t, S2INFO_SSID, (ULONG) ""),

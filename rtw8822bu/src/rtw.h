@@ -209,6 +209,7 @@ struct RtwUnit
     struct List        ru_OrphanList; /* pending S2_READORPHAN requests */
     struct Sana2DeviceStats ru_Stats;
     BOOL               ru_Online;
+    BOOL               ru_WasOnline;  /* online when the adapter went away: back online on rebind */
     BOOL               ru_Configured;
     BOOL               ru_ChipUp;
     UBYTE              ru_CurAddr[6];
@@ -636,6 +637,7 @@ void rtw_dev_remove(struct RtwBase *nh);
 void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *ioreq);
 void rtw_dev_abort_all(struct RtwUnit *u, BYTE error, BOOL events);
 void rtw_dev_event(struct RtwUnit *u, ULONG events);
+void rtw_dev_absent(struct RtwUnit *u, struct IOSana2Req *io);
 
 /* class.c */
 struct TagItem *rtw_find_tag(Tag tag, struct TagItem *ti);

@@ -160,13 +160,9 @@ static void devBeginIO(register struct IOSana2Req *ioreq __asm("a1"),
         Permit();
         return;
     }
+    /* adapter not present (unplugged, or between release and rebind) */
+    rtw_dev_absent(u, ioreq);
     Permit();
-
-    /* adapter not present */
-    ioreq->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
-    ioreq->ios2_WireError = S2WERR_UNIT_DISCONNECTED;
-    if(!(ioreq->ios2_Req.io_Flags & IOF_QUICK))
-        ReplyMsg(&ioreq->ios2_Req.io_Message);
 }
 
 static BOOL in_list(struct List *l, struct IOSana2Req *io)
@@ -627,6 +623,57 @@ static BOOL cmd_on_event(struct RtwUnit *u, struct IOSana2Req *io, ULONG wanted)
     return FALSE;
 }
 
+/* A request while the adapter is not there; caller holds Forbid(). The unit
+   is offline: S2_ONEVENT waits (S2EVENT_ONLINE comes when the adapter is
+   back, rtwUnitTask), S2_OFFLINE keeps the unit offline after the rebind,
+   everything else fails. Runs in the caller's task (BeginIO) or the
+   exiting unit task. */
+void rtw_dev_absent(struct RtwUnit *u, struct IOSana2Req *io)
+{
+    ULONG wanted = io->ios2_WireError;
+
+    io->ios2_Req.io_Error = 0;
+    io->ios2_WireError = 0;
+    switch(io->ios2_Req.io_Command)
+    {
+        case S2_ONEVENT:
+            if(wanted & ~KNOWN_EVENTS)
+            {
+                set_err(io, S2ERR_NOT_SUPPORTED, S2WERR_BAD_EVENT);
+                break;
+            }
+            if(wanted & S2EVENT_OFFLINE)
+            {
+                io->ios2_WireError = S2EVENT_OFFLINE;
+                break;
+            }
+            io->ios2_WireError = wanted;
+            io->ios2_Req.io_Flags &= ~IOF_QUICK;
+            AddTail(&u->ru_EventList, &io->ios2_Req.io_Message.mn_Node);
+            return;
+        case S2_OFFLINE:
+            u->ru_WasOnline = FALSE;
+            break;
+        case S2_ONLINE:                 /* as prism2 without its card */
+            set_err(io, S2ERR_OUTOFSERVICE, S2WERR_RCVREL_HDW_ERR);
+            break;
+        case S2_DEVICEQUERY:            /* status from memory, no hardware access */
+        case NSCMD_DEVICEQUERY:
+        case S2_GETSTATIONADDRESS:
+        case S2_GETGLOBALSTATS:
+        case S2_GETCRYPTTYPES:
+            io->ios2_WireError = wanted;
+            io->ios2_Req.io_Flags &= ~IOF_QUICK;
+            rtw_dev_process(u, io);     /* replies */
+            return;
+        default:
+            set_err(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+            break;
+    }
+    if(!(io->ios2_Req.io_Flags & IOF_QUICK))
+        ReplyMsg(&io->ios2_Req.io_Message);
+}
+
 /* reply every S2_ONEVENT request waiting for one of these events */
 void rtw_dev_event(struct RtwUnit *u, ULONG events)
 {
@@ -820,12 +867,19 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
         }
 
         case S2_GETNETWORKINFO:
+            /* as prism2: the current network, an all-zero BSSID (and no
+               SSID) while not associated; an error only without the adapter */
             if(!io->ios2_Data)
                 set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
-            else if(!u->ru_Associated)
-                set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
-            else if(!(io->ios2_StatData = net_tags(io->ios2_Data, &u->ru_CurNet, u->ru_Aid, u->ru_RsnIeLen ? u->ru_RsnIe : NULL)))
-                set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
+            else
+            {
+                static const struct RtwNet none;    /* zero BSSID, empty SSID */
+
+                if(!(io->ios2_StatData = u->ru_Associated
+                     ? net_tags(io->ios2_Data, &u->ru_CurNet, u->ru_Aid, u->ru_RsnIeLen ? u->ru_RsnIe : NULL)
+                     : net_tags(io->ios2_Data, &none, 0, NULL)))
+                    set_err(io, S2ERR_NO_RESOURCES, S2WERR_GENERIC_ERROR);
+            }
             break;
 
         case S2_GETNETWORKS:
@@ -838,11 +892,10 @@ void rtw_dev_process(struct RtwUnit *u, struct IOSana2Req *io)
 
             if(!q)
                 set_err(io, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
-            else if(!u->ru_Associated)
-                set_err(io, S2ERR_BAD_STATE, S2WERR_UNIT_DISCONNECTED);
             else
             {
-                q->SignalLevel = u->ru_CurNet.dbm;
+                /* as prism2: answered while not associated too (no signal) */
+                q->SignalLevel = u->ru_Associated ? u->ru_CurNet.dbm : -100;
                 q->NoiseLevel = -95;
             }
             break;

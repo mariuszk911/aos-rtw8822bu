@@ -381,6 +381,15 @@ AROS_UFH0(void, rtwUnitTask)
             /* settings; the built-in manager connects from the loop below */
             rtw_cfg_load(u, TRUE);
 
+            /* the stack had the unit online when the adapter went away */
+            if(u->ru_WasOnline && u->ru_Configured && u->ru_ChipUp)
+            {
+                u->ru_Online = TRUE;
+                rtw_dev_event(u, S2EVENT_ONLINE);
+                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Unit %ld back online.", u->ru_UnitNo);
+                u->ru_WasOnline = FALSE;
+            }
+
             rtw_diag_start(u);
 
             /* watchdog tick (rtw88 runs its watchdog every 2 s) */
@@ -493,19 +502,21 @@ AROS_UFH0(void, rtwUnitTask)
             rtw_tx_stop(u);
             rtw_rx_stop(u);
 
-            /* stop accepting requests, fail what is queued or parked */
+            /* Stop accepting requests: the unit goes offline until the
+               adapter is bound again (unplug, RtwReload). Queued requests
+               are handled as for an absent adapter; reads fail, event
+               requests stay parked for the S2EVENT_ONLINE of the rebind. */
             Forbid();
             port->mp_SigTask = NULL;
             port->mp_Flags = PA_IGNORE;
+            u->ru_WasOnline |= u->ru_Online;   /* kept if a rebind failed to bring the chip up */
+            u->ru_Online = FALSE;
             while((io = (struct IOSana2Req *) GetMsg(port)))
-            {
-                io->ios2_Req.io_Error = S2ERR_OUTOFSERVICE;
-                io->ios2_WireError = S2WERR_UNIT_DISCONNECTED;
-                ReplyMsg(&io->ios2_Req.io_Message);
-            }
+                rtw_dev_absent(u, io);
             Permit();
-            rtw_dev_event(u, S2EVENT_HARDWARE | S2EVENT_DISCONNECT);
-            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE, TRUE);
+            rtw_dev_event(u, S2EVENT_HARDWARE | S2EVENT_DISCONNECT |
+                             (u->ru_WasOnline ? S2EVENT_OFFLINE : 0));
+            rtw_dev_abort_all(u, S2ERR_OUTOFSERVICE, FALSE);
             FreeSignal(port->mp_SigBit);
 
             if(u->ru_ChipUp)

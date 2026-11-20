@@ -109,6 +109,12 @@ static void print_mac(const UBYTE *b)
            (ULONG) b[0], (ULONG) b[1], (ULONG) b[2], (ULONG) b[3], (ULONG) b[4], (ULONG) b[5]);
 }
 
+/* S2_GETNETWORKINFO gives an all-zero BSSID while not associated */
+static BOOL has_bssid(const UBYTE *b)
+{
+    return b && (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]);
+}
+
 static void show_link(struct IOSana2Req *io)
 {
     APTR pool;
@@ -119,7 +125,8 @@ static void show_link(struct IOSana2Req *io)
     io->ios2_Req.io_Command = S2_GETNETWORKINFO;
     io->ios2_Data = pool;
     io->ios2_StatData = NULL;
-    if(!DoIO((struct IORequest *) io) && io->ios2_StatData)
+    if(!DoIO((struct IORequest *) io) && io->ios2_StatData &&
+       has_bssid((const UBYTE *) tag_data(io->ios2_StatData, S2INFO_BSSID, 0)))
     {
         struct TagItem *t = io->ios2_StatData;
 

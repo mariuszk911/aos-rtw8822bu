@@ -453,6 +453,12 @@ static void info_done(struct RtwGui *g)
         g->stale = TRUE;
     g->present = !g->stale && io->ios2_Req.io_Error != S2ERR_OUTOFSERVICE;
     g->associated = g->present && !io->ios2_Req.io_Error && io->ios2_StatData;
+    if(g->associated)       /* not associated: all-zero BSSID */
+    {
+        const UBYTE *b = (const UBYTE *) tag_data(io->ios2_StatData, S2INFO_BSSID, 0);
+
+        g->associated = b && (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]);
+    }
     if(g->associated)
     {
         struct TagItem *t = io->ios2_StatData;
