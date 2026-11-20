@@ -401,8 +401,8 @@ with the wireless extensions from `devices/sana2wireless.h`
 
 Building needs the m68k-amigaos-gcc toolchain (GCC 6.5, with `sfdc`), the MUI SDK and the
 SDK of each USB stack. `rtw8822bu/build.sh` runs the build in a Docker container
-(`amigadev/m68k-amigaos-gcc`): `build.sh` builds both stacks, `build.sh poseidon` or
-`build.sh neptune` one of them. Set `POSEIDON_SDK` to a Poseidon SDK tree with its generated
+(`amigadev/m68k-amigaos-gcc`): `build.sh [poseidon|neptune|both] [clean]`; without a
+stack it builds both. Set `POSEIDON_SDK` to a Poseidon SDK tree with its generated
 headers and `NEPTUNE_SDK` to a Neptune source tree. The output goes to
 `rtw8822bu/build/poseidon/` and `rtw8822bu/build/neptune/`.
 

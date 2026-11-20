@@ -1,6 +1,6 @@
 # rtw8822bu class - build inside amigadev/m68k-amigaos-gcc:with-make (see build.sh)
-#   make                  every stack (build/<stack>/)
-#   make poseidon|neptune one stack
+#   make [clean]                    every stack (build/<stack>/)
+#   make STACK=poseidon|neptune [clean]  one stack
 SHELL := /bin/sh
 MAKEFLAGS += --no-builtin-rules
 .SUFFIXES:
@@ -103,7 +103,10 @@ $(BUILD)/$(CLASS): $(OBJS)
 	$(STRIP) --strip-all -o $@ $@.unstripped
 	@ls -l $@
 
-.PHONY: all
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all clean
 -include $(OBJS:.o=.d)
 
 endif
