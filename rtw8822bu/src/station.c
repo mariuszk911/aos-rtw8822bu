@@ -345,7 +345,7 @@ static void send_addba_response(struct RtwUnit *u, const UBYTE *req)
     if(accept && !rtw_rx_reorder_start(u, (param >> 2) & 7, param >> 6,
                                        (UWORD) ((req[7] | (req[8] << 8)) >> 4)))
         accept = FALSE;
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "ADDBA request for TID %ld (window %ld): %s.",
+    RTW_DBG("ADDBA request for TID %ld (window %ld): %s.",
                    (ULONG) ((param >> 2) & 0xf), (ULONG) ((req[3] | (req[4] << 8)) >> 6),
                    accept ? (STRPTR) "accepted" : (STRPTR) "declined");
     f[n++] = 3;                          /* category: block ack */
@@ -391,7 +391,7 @@ static void ba_action(struct RtwUnit *u, const UBYTE *body, ULONG blen)
                 UWORD status = body[3] | (body[4] << 8);
 
                 u->ru_BaState = status ? BA_OFF : BA_ON;
-                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                RTW_DBG(
                                "TX block ack on TID 0 %s (status %ld, window %ld).",
                                status ? (STRPTR) "refused" : (STRPTR) "on", (ULONG) status,
                                (ULONG) ((body[5] | (body[6] << 8)) >> 6));
@@ -411,7 +411,7 @@ static void ba_action(struct RtwUnit *u, const UBYTE *body, ULONG blen)
                u->ru_BaState == BA_ON)
             {
                 u->ru_BaState = BA_OFF;
-                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "TX block ack on TID 0 ended by the AP.");
+                RTW_DBG("TX block ack on TID 0 ended by the AP.");
             }
             break;
     }
@@ -698,7 +698,7 @@ static void connected(struct RtwUnit *u)
     }
     rtw_h2c_mailbox(u, H2C_CMD_MEDIA_STATUS_RPT | BIT(8) | (0UL << 16), 0);
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "Port 0: MACID %08lx%04lx BSSID %08lx%04lx CR %08lx RCR %08lx AID %04lx",
                    rtw_read32(u, PORT0_MACID), (ULONG) rtw_read16(u, PORT0_MACID + 4),
                    rtw_read32(u, PORT0_BSSID), (ULONG) rtw_read16(u, PORT0_BSSID + 4),
@@ -785,7 +785,7 @@ void rtw_sta_watchdog(struct RtwUnit *u)
             if(u->ru_WdLogged < 40)
             {
                 u->ru_WdLogged++;
-                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                RTW_DBG(
                                "load: %ld xfers + %ld empty in %ld s (frames %ld, assoc %ld)",
                                x, e, (ULONG) RTW_WATCHDOG_SECS, u->ru_RxFrames, (ULONG) u->ru_Associated);
             }
@@ -797,7 +797,7 @@ void rtw_sta_watchdog(struct RtwUnit *u)
         ULONG n = u->ru_TxCmdN, k = u->ru_EFreq / 1000;     /* ticks per ms */
 
         u->ru_TxLogged++;
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+        RTW_DBG(
                        "tx: %ld frames in %ld s, %ld transfers; avg per frame: cmd_write %ld us, "
                        "psdSendPipe %ld us per transfer; slot waits %ld (avg %ld us); async %ld, failed %ld",
                        n, (ULONG) RTW_WATCHDOG_SECS, u->ru_TxSubmits - u->ru_TxLogN,
@@ -873,7 +873,7 @@ LONG rtw_sta_join(struct RtwUnit *u, const char *ssid, const UBYTE *bssid)
         else if(u->ru_Cfg.rc_Channel && u->ru_Cfg.rc_SsidLen == sl && !memcmp(u->ru_Cfg.rc_Ssid, ssid, sl))
             hint = u->ru_Cfg.rc_Channel;
         if(hint && !rtw_scan_channels(u, ssid, &hint, 1) && !(net = find_net(u, ssid, bssid)))
-            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "'%s' not on channel %ld, full scan.",
+            RTW_DBG("'%s' not on channel %ld, full scan.",
                            (STRPTR) ssid, (ULONG) hint);
         if(!net)
         {

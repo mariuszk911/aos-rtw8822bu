@@ -189,17 +189,17 @@ static void rtw_phy_load_tables(struct RtwUnit *u)
     ULONG n;
 
     n = rtw_parse_tbl_phy_cond(u, rtw8822b_mac, rtw8822b_mac_size, TBL_MAC, 0);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY: mac table %ld writes", n);
+    RTW_DBG("PHY: mac table %ld writes", n);
     n = rtw_parse_tbl_phy_cond(u, rtw8822b_bb, rtw8822b_bb_size, TBL_BB, 0);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY: bb table %ld writes", n);
+    RTW_DBG("PHY: bb table %ld writes", n);
     n = rtw_parse_tbl_phy_cond(u, rtw8822b_agc, rtw8822b_agc_size, TBL_AGC, 0);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY: agc table %ld writes", n);
+    RTW_DBG("PHY: agc table %ld writes", n);
     n = rtw_parse_tbl_phy_cond(u, rtw8822b_rf_a, rtw8822b_rf_a_size, TBL_RF, RF_PATH_A);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY: rf_a table %ld writes", n);
+    RTW_DBG("PHY: rf_a table %ld writes", n);
     if(u->ru_RfPaths > 1)
     {
         n = rtw_parse_tbl_phy_cond(u, rtw8822b_rf_b, rtw8822b_rf_b_size, TBL_RF, RF_PATH_B);
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "PHY: rf_b table %ld writes", n);
+        RTW_DBG("PHY: rf_b table %ld writes", n);
     }
 }
 

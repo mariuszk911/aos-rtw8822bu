@@ -110,7 +110,7 @@ void rtw_set_tx_power(struct RtwUnit *u, UBYTE ch)
         const UBYTE *t = u->ru_EfuseMap + EFUSE_TXPWR;
 
         u->ru_PowerLogged = ch;
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+        RTW_DBG(
                        "TX power ch %ld: A cck %ld ofdm %ld, B cck %ld ofdm %ld",
                        (ULONG) ch, (ULONG) power_index(u, 0, ch, 0), (ULONG) power_index(u, 0, ch, 4),
                        (ULONG) power_index(u, 1, ch, 0), (ULONG) power_index(u, 1, ch, 4));
@@ -121,7 +121,7 @@ void rtw_set_tx_power(struct RtwUnit *u, UBYTE ch)
             /* the 5 GHz part of the calibration: bw40_base[14], ht_1s, ht_2s-4s,
                ofdm_ns(2), vht_1s-4s */
             for(path = 0; path < 2; path++, t += EFUSE_TXPWR_PATH)
-                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                RTW_DBG(
                                "eFuse 5G path %lc: %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx | "
                                "%02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx",
                                (ULONG) ('A' + path),
@@ -149,6 +149,8 @@ void rtw_do_iqk(struct RtwUnit *u)
     }
     rtw_write_rf(u, RF_PATH_A, 0x08, RFREG_MASK, 0);
     fail = rtw_read32(u, 0x1bf0);                    /* REG_IQKFAILMSK */
+    if(n < 300 && !rtw_debug)
+        return;
     psdAddErrorMsg(n < 300 ? RETURN_OK : RETURN_WARN, (STRPTR) rtw_libname,
                    "IQK on channel %ld: %ld ms, fail mask 0x%02lx%s",
                    (ULONG) u->ru_Channel, (ULONG) n * 20, fail & 0xff,

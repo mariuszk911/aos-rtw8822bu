@@ -105,7 +105,7 @@ static void rtw_rx_c2h(struct RtwUnit *u, const UBYTE *c2h, ULONG len)
     }
     /* other firmware reports (RA info, ...) are not used yet */
     if(u->ru_RxC2H <= 4)
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "C2H id 0x%02lx, %ld bytes",
+        RTW_DBG("C2H id 0x%02lx, %ld bytes",
                        (ULONG) c2h[0], len);
 }
 
@@ -596,7 +596,7 @@ static BOOL rtw_rx_parse(struct RtwUnit *u, UBYTE *buf, ULONG len, ULONG *tail)
                                (k * 4 + 1 < pkt_len ? (ULONG) p[k * 4 + 1] << 16 : 0) |
                                (k * 4 + 2 < pkt_len ? (ULONG) p[k * 4 + 2] << 8 : 0) |
                                (k * 4 + 3 < pkt_len ? (ULONG) p[k * 4 + 3] : 0);
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                    RTW_DBG(
                                    "short RX: len %ld w0 %08lx w2 %08lx data %08lx %08lx %08lx %08lx %08lx %08lx",
                                    pkt_len, w0, w2, q[0], q[1], q[2], q[3], q[4], q[5]);
                 }

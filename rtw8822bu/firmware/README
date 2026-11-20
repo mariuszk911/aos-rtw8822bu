@@ -1,0 +1,5 @@
+Realtek firmware for the release archive (Firmware/ drawer).
+
+rtw8822b_fw.bin is not kept in this repository: take it unmodified from
+linux-firmware (rtw88/rtw8822b_fw.bin) when building the release archive.
+LICENCE.rtlwifi_firmware.txt is Realtek's licence for it and must ship with it.

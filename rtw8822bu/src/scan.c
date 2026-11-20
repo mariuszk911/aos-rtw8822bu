@@ -166,7 +166,7 @@ LONG rtw_scan_channels(struct RtwUnit *u, const char *ssid_filter, const UBYTE *
     if(u->ru_Associated)
         rtw_write32_set(u, REG_RCR, BIT(7));
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "Scan (%ld ch): %ld ms, %ld frames, %ld networks (total %ld xfers, %ld empty, %ld CRC, %ld C2H, %ld short, %ld bad)",
                    n, (now_ticks(DOSBase) - t_start) * 1000 / TICKS_PER_SECOND,
                    u->ru_RxFrames - frames0, u->ru_NumNets,

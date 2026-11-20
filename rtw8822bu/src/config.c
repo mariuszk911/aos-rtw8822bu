@@ -131,7 +131,7 @@ void rtw_cfg_load(struct RtwUnit *u, BOOL startup)
     if(u->ru_Cfg.rc_Flags & RTWCF_EXTERNAL)
     {
         if(u->ru_AutoActive)
-            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+            RTW_DBG(
                            "External WirelessManager in charge, built-in manager off.");
         u->ru_AutoActive = FALSE;
         return;
@@ -179,7 +179,7 @@ BOOL rtw_cfg_poll(struct RtwUnit *u)
     u->ru_ExtIeLen = 0;
     bssid = u->ru_AutoHasBssid ? u->ru_AutoBssid : NULL;
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Auto-connecting to '%s'...", (STRPTR) u->ru_AutoSsid);
+    RTW_DBG("Auto-connecting to '%s'...", (STRPTR) u->ru_AutoSsid);
     u->ru_Stats.Reconfigurations++;
     err = rtw_sta_join(u, u->ru_AutoSsid, bssid);
 

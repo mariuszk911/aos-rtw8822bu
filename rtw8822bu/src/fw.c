@@ -112,12 +112,12 @@ LONG rtw_load_firmware_file(struct RtwUnit *u)
     u->ru_FwVersion    = get_le16(u->ru_Fw + FWH_VERSION);
     u->ru_FwSubVersion = u->ru_Fw[FWH_SUBVERSION];
     u->ru_FwSubIndex   = u->ru_Fw[FWH_SUBINDEX];
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "Firmware %ld.%ld.%ld (%04ld-%02ld-%02ld), %ld bytes",
                    (ULONG) u->ru_FwVersion, (ULONG) u->ru_FwSubVersion, (ULONG) u->ru_FwSubIndex,
                    (ULONG) get_le16(u->ru_Fw + FWH_YEAR), (ULONG) u->ru_Fw[FWH_MONTH],
                    (ULONG) u->ru_Fw[FWH_DAY], len);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "  dmem %ld @%06lx, imem %ld @%06lx, emem %ld",
                    l.dmem_size, l.dmem_addr, l.imem_size, l.imem_addr, l.emem_size);
     return RTW_OK;

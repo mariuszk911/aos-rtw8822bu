@@ -388,7 +388,7 @@ void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len)
         if(!u->ru_PortOpen)
         {
             u->ru_PortOpen = TRUE;
-            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "WPA2 keys installed for '%s'.",
+            RTW_DBG("WPA2 keys installed for '%s'.",
                            (STRPTR) u->ru_CurNet.ssid);
             rtw_dev_event(u, S2EVENT_CONNECT);
         }
@@ -403,7 +403,7 @@ void rtw_wpa_rx_eapol(struct RtwUnit *u, const UBYTE *p, ULONG len)
             return;
         }
         eapol_send(u, KI_VER_AES | KI_MIC | KI_SECURE, p + EK_REPLAY, NULL, NULL, 0);
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "WPA2 group key renewed.");
+        RTW_DBG("WPA2 group key renewed.");
     }
 }
 
@@ -451,7 +451,7 @@ LONG rtw_wpa_setkey(struct RtwUnit *u, ULONG index, ULONG type, const UBYTE *key
         if(!u->ru_PortOpen)
         {
             u->ru_PortOpen = TRUE;
-            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Pairwise key set for '%s'.",
+            RTW_DBG("Pairwise key set for '%s'.",
                            (STRPTR) u->ru_CurNet.ssid);
         }
     } else {

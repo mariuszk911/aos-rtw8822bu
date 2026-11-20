@@ -672,5 +672,12 @@ void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs);
 void rtw_quiet_end(struct RtwUnit *u);
 
 extern const char rtw_libname[];
+/* Debug log: progress and diagnostic lines in Poseidon's log only when set
+   (ENV:rtw8822bu.debug at unit start, or RtwReg DEBUG ON|OFF). Warnings,
+   errors and the few lines a user needs (bound/released, associated/left,
+   settings saved) are always logged. Uses the caller's poseidon base (ps). */
+extern UBYTE rtw_debug;
+#define RTW_DBG(...) \
+    do { if(rtw_debug) psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, __VA_ARGS__); } while(0)
 
 #endif /* RTW_H */

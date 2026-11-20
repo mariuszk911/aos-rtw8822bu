@@ -66,7 +66,7 @@ void rtw_sec_dump_cam(struct RtwUnit *u, UBYTE idx)
         rtw_write32(u, RTW_SEC_CMD_REG, RTW_SEC_CMD_POLLING | (((ULONG) idx << RTW_SEC_CAM_ENTRY_SHIFT) + i));
         w[i] = rtw_read32(u, 0x678);
     }
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "CAM %ld: %08lx %08lx", (ULONG) idx, w[0], w[1]);
+    RTW_DBG("CAM %ld: %08lx %08lx", (ULONG) idx, w[0], w[1]);
 }
 
 void rtw_sec_clear_cam(struct RtwUnit *u, UBYTE idx)

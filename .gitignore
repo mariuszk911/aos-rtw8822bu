@@ -10,3 +10,6 @@ logs/
 
 # firmware is not redistributed here; copy rtw8822b_fw.bin from linux-firmware
 *.bin
+
+# internal documents (full handoff, TODO, README with dev notes); not published
+internal/

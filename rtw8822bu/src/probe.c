@@ -29,7 +29,7 @@ void rtw_log_hex(struct RtwUnit *u, const char *title, const UBYTE *data, ULONG 
             *p++ = ' ';
         }
         *p = 0;
-        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "%s %03lx: %s", title, offset, line);
+        RTW_DBG("%s %03lx: %s", title, offset, line);
         offset += n;
         len -= n;
     }
@@ -49,7 +49,7 @@ static BOOL rtw_identify(struct RtwUnit *u)
     u->ru_MpChip     = (u->ru_ChipVersion & BIT_RTL_ID) ? FALSE : TRUE;
     u->ru_RfPaths    = (u->ru_ChipVersion & BIT_RF_TYPE_ID) ? 2 : 1;
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "Chip: SYS_CFG1=0x%08lx cut=%lc %s %ldT%ldR, CR=0x%02lx",
                    u->ru_ChipVersion, (ULONG) ('A' + u->ru_CutVersion),
                    u->ru_MpChip ? "MP" : "TEST",
@@ -63,22 +63,22 @@ static void rtw_log_efuse(struct RtwUnit *u)
     const UBYTE *m = u->ru_EfuseMap;
     const UBYTE *a = u->ru_MacAddr;
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "MAC address %02lx:%02lx:%02lx:%02lx:%02lx:%02lx",
                    (ULONG) a[0], (ULONG) a[1], (ULONG) a[2],
                    (ULONG) a[3], (ULONG) a[4], (ULONG) a[5]);
     /* keep each line short: PsdErrorlog crashes on long messages */
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "eFuse: id=%02lx%02lx rfe=%ld board=0x%02lx xtal=0x%02lx",
                    (ULONG) m[EFUSE_RTL_ID + 1], (ULONG) m[EFUSE_RTL_ID],
                    (ULONG) u->ru_RfeOption, (ULONG) u->ru_RfBoardOption,
                    (ULONG) u->ru_XtalCap);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "eFuse: chplan=0x%02lx country=%02lx%02lx pa=%ld lna=%ld/%ld",
                    (ULONG) u->ru_ChannelPlan,
                    (ULONG) u->ru_CountryCode[0], (ULONG) u->ru_CountryCode[1],
                    (ULONG) u->ru_PaType, (ULONG) u->ru_LnaType2g, (ULONG) u->ru_LnaType5g);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "eFuse: bt=0x%02lx thermal=0x%02lx usbswitch=%ld",
                    (ULONG) u->ru_BtSetting, (ULONG) u->ru_ThermalMeter,
                    (ULONG) u->ru_UsbModeSwitch);
@@ -99,7 +99,7 @@ BOOL rtw_probe_chip(struct RtwUnit *u)
     if(rtw_mac_power_on(u))
         return FALSE;
 
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "MAC powered on: CR=0x%02lx SYS_STATUS1=0x%08lx MCUFW_CTRL=0x%08lx",
                    (ULONG) rtw_read8(u, REG_CR), rtw_read32(u, REG_SYS_STATUS1),
                    rtw_read32(u, REG_MCUFW_CTRL));
@@ -113,7 +113,7 @@ BOOL rtw_probe_chip(struct RtwUnit *u)
         psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "Firmware download failed.");
         goto off;
     }
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "Firmware running: MCUFW_CTRL=0x%08lx", rtw_read32(u, REG_MCUFW_CTRL));
 
     if(rtw_parse_efuse_map(u) != RTW_OK)
@@ -127,7 +127,7 @@ BOOL rtw_probe_chip(struct RtwUnit *u)
         psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "MAC init failed.");
         goto off;
     }
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "MAC init done: CR=0x%08lx PQ_MAP=0x%04lx rsvd_boundary=0x%04lx",
                    rtw_read32(u, REG_CR), (ULONG) rtw_read16(u, REG_TXDMA_PQ_MAP),
                    (ULONG) u->ru_Fifo.rsvd_boundary);
@@ -137,7 +137,7 @@ BOOL rtw_probe_chip(struct RtwUnit *u)
         psdAddErrorMsg(RETURN_FAIL, (STRPTR) rtw_libname, "PHY init failed.");
         goto off;
     }
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+    RTW_DBG(
                    "PHY init done: RF_A[0x00]=0x%05lx RF_A[0x18]=0x%05lx RF_B[0x18]=0x%05lx IGI=0x%02lx",
                    rtw_read_rf(u, RF_PATH_A, 0x00, RFREG_MASK),
                    rtw_read_rf(u, RF_PATH_A, 0x18, RFREG_MASK),
@@ -149,7 +149,7 @@ BOOL rtw_probe_chip(struct RtwUnit *u)
     rtw_fw_send_phydm_info(u);
     rtw_coex_wifi_only_init(u);
     rtw_core_start_cfg(u);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Started: CR=0x%04lx RCR=0x%08lx",
+    RTW_DBG("Started: CR=0x%04lx RCR=0x%08lx",
                    (ULONG) rtw_read16(u, REG_CR), rtw_read32(u, REG_RCR));
 
     /* park on channel 1 until a scan or association moves us */

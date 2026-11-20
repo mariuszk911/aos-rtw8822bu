@@ -504,6 +504,12 @@ static void cmd_set_options(struct RtwUnit *u, struct IOSana2Req *io)
                        u->ru_TxRate == RTWTR_AUTO ? (STRPTR) "auto" : (STRPTR) "fixed desc rate",
                        (ULONG) u->ru_TxRate);
     }
+    if((ti = rtw_find_tag(RTWINFO_Debug, tags)))
+    {
+        rtw_debug = ti->ti_Data != 0;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Debug log %s.",
+                       rtw_debug ? (STRPTR) "on" : (STRPTR) "off");
+    }
     if((ti = rtw_find_tag(RTWINFO_Quiet, tags)))
         rtw_quiet_start(u, ti->ti_Data >> 16, ti->ti_Data & 0xffff);
     if((ti = rtw_find_tag(RTWINFO_DoIqk, tags)) && ti->ti_Data && u->ru_ChipUp)

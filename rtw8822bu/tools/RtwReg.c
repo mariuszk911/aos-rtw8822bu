@@ -2,11 +2,12 @@
  * RtwReg - debug aid for rtw8822bu.device: read/write chip registers and
  * log the PHY RX counters while parked on a channel.
  *
- * Template: ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S
+ * Template: ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S,DEBUG/K
  *   RtwReg 0x800 COUNT 64           dump 64 BB/MAC registers from 0x800
  *   RtwReg 0x82c MASK 0xff SET 0x10 masked write, then read back
  *   RtwReg 0x18 RF PATH 1 COUNT 4   RF registers of path B
  *   RtwReg MON 1 SECS 20            park on channel 1, log rx2s lines (RtwLog)
+ *   RtwReg DEBUG ON|OFF             debug log lines in Poseidon's log on/off
  *   RtwReg QUIET 10 NORX            10 s without a pending bulk IN, CPU histogram
  *                                   of that window to WORK:rtw_stall.txt (NOREGS:
  *                                   no register polling; neither: reference window)
@@ -56,18 +57,18 @@ static BOOL dummy_copy(APTR to, APTR from, LONG n)
 int main(void)
 {
     struct RDArgs *rda;
-    LONG args[18] = { 0 };
+    LONG args[19] = { 0 };
     STRPTR devname = "rtw8822bu.device";
     ULONG unit = 0, addr = 0, count = 1, mask = 0, value = 0, i;
     struct MsgPort *port;
     struct IOSana2Req *io;
-    struct TagItem bufman[3], opts[6];
+    struct TagItem bufman[3], opts[8];
     struct RtwRegAccess ra;
     ULONG *buf;
     BOOL rf;
     int rc = RETURN_FAIL;
 
-    if(!(rda = ReadArgs("ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S", args, NULL)))
+    if(!(rda = ReadArgs("ADDR,COUNT/N,MASK/K,SET/K,RF/S,PATH/K/N,MON/K/N,SECS/K/N,DEVICE/K,UNIT/K/N,IQK/S,IGI/K/N,QUIET/K/N,NORX/S,NOREGS/S,DUMP/S,MOVE/S,CROSS/S,DEBUG/K", args, NULL)))
     {
         PrintFault(IoErr(), "RtwReg");
         return RETURN_FAIL;
@@ -135,6 +136,14 @@ int main(void)
                     if(!args[12])
                         f = RTWQ_DUMP;
                     opts[n].ti_Tag = RTWINFO_Quiet; opts[n++].ti_Data = (f << 16) | (secs & 0xffff);
+                }
+                if(args[18])
+                {
+                    const char *d = (const char *) args[18];
+                    BOOL on = (d[0] == 'o' || d[0] == 'O') ? (d[1] == 'n' || d[1] == 'N') : d[0] == '1';
+
+                    opts[n].ti_Tag = RTWINFO_Debug; opts[n++].ti_Data = on;
+                    Printf("Debug log %s.\n", on ? (STRPTR) "on" : (STRPTR) "off");
                 }
                 if(args[10])
                 {

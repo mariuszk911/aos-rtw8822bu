@@ -9,8 +9,25 @@
 
 #include <devices/timer.h>
 #include <proto/timer.h>
+#include <proto/dos.h>
+#include <dos/var.h>
 
 const char rtw_libname[] = MOD_NAME_STRING;
+UBYTE rtw_debug;            /* RTW_DBG lines on (rtw.h) */
+
+/* ENV:rtw8822bu.debug = 1/ON turns the debug log on for this unit start */
+static void rtw_read_debug_env(void)
+{
+    struct Library *DOSBase;
+    char v[8];
+
+    if(!(DOSBase = OpenLibrary("dos.library", 37)))
+        return;
+    if(GetVar("rtw8822bu.debug", v, sizeof(v), GVF_GLOBAL_ONLY) > 0)
+        rtw_debug = v[0] == '1' || v[0] == 'y' || v[0] == 'Y' ||
+                    ((v[0] == 'o' || v[0] == 'O') && (v[1] == 'n' || v[1] == 'N'));
+    CloseLibrary(DOSBase);
+}
 
 struct AutoBindData
 {
@@ -331,6 +348,7 @@ AROS_UFH0(void, rtwUnitTask)
 
     struct RtwUnit *u = (struct RtwUnit *) FindTask(NULL)->tc_UserData;
 
+    rtw_read_debug_env();
     if((u->ru_PsdBase = OpenLibrary("poseidon.library", 4)))
     {
         if(rtwUnitSetup(u))
@@ -356,7 +374,7 @@ AROS_UFH0(void, rtwUnitTask)
             u->ru_ChipUp = rtw_probe_chip(u);
             if(!u->ru_Configured)
                 CopyMem(u->ru_MacAddr, u->ru_CurAddr, 6);
-            psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "%s unit %ld %s.",
+            RTW_DBG("%s unit %ld %s.",
                            (STRPTR) RTW_DEVNAME, u->ru_UnitNo,
                            u->ru_ChipUp ? (STRPTR) "ready" : (STRPTR) "failed to start");
 
@@ -386,7 +404,7 @@ AROS_UFH0(void, rtwUnitTask)
             {
                 u->ru_Online = TRUE;
                 rtw_dev_event(u, S2EVENT_ONLINE);
-                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "Unit %ld back online.", u->ru_UnitNo);
+                RTW_DBG("Unit %ld back online.", u->ru_UnitNo);
                 u->ru_WasOnline = FALSE;
             }
 

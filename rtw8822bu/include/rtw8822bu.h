@@ -74,6 +74,8 @@
    seconds, then dumps the histogram of that window and resumes.
    Flags 0 = a window of normal operation to compare against. */
 #define RTWINFO_Quiet       (RTWINFO_Dummy + 11)
+/* BOOL: debug log lines on/off (also ENV:rtw8822bu.debug at unit start) */
+#define RTWINFO_Debug       (RTWINFO_Dummy + 12)
 #define RTWQ_RX             0x0001  /* no bulk IN pending (the link may drop) */
 #define RTWQ_REGS           0x0002  /* no periodic register access (DIG, PHY counters) */
 #define RTWQ_MOVE           0x0004  /* first move the RX buffers to a new allocation */

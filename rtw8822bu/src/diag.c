@@ -13,6 +13,10 @@
  *   - the watchdog tick came more than 3.5 s after the previous one
  *     (the unit task was starved or blocked),
  * at most RTW_DIAG_MAX_DUMPS times per class load.
+ *
+ * Both run only while the debug log is on (rtw_debug: ENV:rtw8822bu.debug,
+ * RtwReg DEBUG ON|OFF, followed at the next watchdog tick). A quiet window
+ * or dump asked for with RtwReg QUIET starts the sampler regardless.
  */
 #include "common.h"
 #include "rtw.h"
@@ -20,6 +24,7 @@
 #include "rtw8822bu.h"
 
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <proto/dos.h>
 #include <devices/timer.h>
 #include <proto/timer.h>
@@ -30,7 +35,7 @@
 #define RTW_DIAG_FILE       "WORK:rtw_stall.txt"
 #define RTW_DIAG_MAX_DUMPS  15
 #define SAMPLE_US           10000
-#define CRUMB(n) psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname, "diag step %ld", (ULONG) (n))
+#define CRUMB(n) RTW_DBG("diag step %ld", (ULONG) (n))
 #ifndef RTW_DIAG_SAMPLER
 #define RTW_DIAG_SAMPLER    1       /* the CPU sampler task; 0 = off */
 #endif
@@ -135,31 +140,18 @@ AROS_UFH0(void, rtwSamplerTask)
     AROS_USERFUNC_EXIT
 }
 
-void rtw_diag_start(struct RtwUnit *u)
+/* the sampler runs only while the debug log is on (or for a quiet window) */
+static void sampler_start(struct RtwUnit *u)
 {
-    u->ru_SampStop = FALSE;
-    u->ru_SampTotal = 0;
-    u->ru_SampIdle = 0;
-    if(!RTW_DIAG_SAMPLER)
-    {
-        u->ru_SampTask = NULL;
-        u->ru_DiagDumps = 0;
-        u->ru_DiagTicks = 0;
-        u->ru_RxDeadTicks = 0;
-        u->ru_WdLastE = 0;
-        u->ru_WdPrevXfers = u->ru_RxXfers;
+    if(!RTW_DIAG_SAMPLER || u->ru_SampTask)
         return;
-    }
+    Forbid();
     memset(u->ru_Samp, 0, sizeof(u->ru_Samp));
     memset(u->ru_Pc, 0, sizeof(u->ru_Pc));
     u->ru_PcTotal = 0;
-    u->ru_DiagDumps = 0;
-    u->ru_DiagTicks = 0;
-    u->ru_DiagBusyX = u->ru_RxXfers;
-    u->ru_RxDeadTicks = 0;
-    u->ru_WdLastE = 0;
-    u->ru_WdPrevXfers = u->ru_RxXfers;
-    Forbid();
+    u->ru_SampTotal = 0;
+    u->ru_SampIdle = 0;
+    u->ru_SampStop = FALSE;
     u->ru_SampTask = (struct Task *) 1;      /* running until it clears this */
     Permit();
     {
@@ -172,13 +164,34 @@ void rtw_diag_start(struct RtwUnit *u)
     }
 }
 
-void rtw_diag_stop(struct RtwUnit *u)
+static void sampler_stop(struct RtwUnit *u)
 {
     UWORD guard = 0;
 
     u->ru_SampStop = TRUE;
     while(u->ru_SampTask && guard++ < 100)      /* up to ~2 s */
         psdDelayMS(20);                         /* not Delay(): this class has no global DOSBase */
+}
+
+void rtw_diag_start(struct RtwUnit *u)
+{
+    u->ru_SampTask = NULL;
+    u->ru_SampTotal = 0;
+    u->ru_SampIdle = 0;
+    u->ru_DiagDumps = 0;
+    u->ru_DiagTicks = 0;
+    u->ru_DiagBusyX = u->ru_RxXfers;
+    u->ru_RxDeadTicks = 0;
+    u->ru_WdLastE = 0;
+    u->ru_WdPrevXfers = u->ru_RxXfers;
+    u->ru_DiagTxErrs = u->ru_TxErrs;
+    if(rtw_debug)
+        sampler_start(u);
+}
+
+void rtw_diag_stop(struct RtwUnit *u)
+{
+    sampler_stop(u);
 }
 
 static void put(BPTR fh, struct RtwUnit *u, const char *fmt, ...)
@@ -260,7 +273,21 @@ static void diag_write(struct RtwUnit *u, const char *why)
         return;
     CRUMB(3);
     DOSBase = (void *) dos;               /* the global one: put() calls Write() through it */
-    if((fh = Open((STRPTR) RTW_DIAG_FILE, MODE_READWRITE)))
+    {
+        /* no "please insert volume WORK" requester on machines without it */
+        struct Process *pr = (struct Process *) FindTask(NULL);
+        APTR win = NULL;
+
+        if(pr->pr_Task.tc_Node.ln_Type == NT_PROCESS)
+        {
+            win = pr->pr_WindowPtr;
+            pr->pr_WindowPtr = (APTR) -1;
+        }
+        fh = Open((STRPTR) RTW_DIAG_FILE, MODE_READWRITE);
+        if(pr->pr_Task.tc_Node.ln_Type == NT_PROCESS)
+            pr->pr_WindowPtr = win;
+    }
+    if(fh)
     {
         CRUMB(4);
         Seek(fh, 0, OFFSET_END);
@@ -362,6 +389,21 @@ void rtw_diag_tick(struct RtwUnit *u)
         return;
     }
 
+    /* RtwReg DEBUG ON|OFF takes effect here */
+    if(rtw_debug && !u->ru_SampTask)
+        sampler_start(u);
+    else if(!rtw_debug && u->ru_SampTask)
+        sampler_stop(u);
+    if(!rtw_debug)
+    {
+        u->ru_WdLastE = now;
+        u->ru_WdPrevXfers = u->ru_RxXfers;
+        u->ru_DiagBusyX = u->ru_RxXfers;
+        u->ru_DiagTxErrs = u->ru_TxErrs;
+        u->ru_RxDeadTicks = 0;
+        return;
+    }
+
     if(u->ru_DiagTicks >= 13 && u->ru_DiagTicks <= 16)
         CRUMB(100 + u->ru_DiagTicks);
 
@@ -407,6 +449,7 @@ void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs)
 
     if(u->ru_QuietTicks)
         rtw_quiet_end(u);
+    sampler_start(u);
     rtw_diag_mark(u, (flags & RTWQ_DUMP) ? "asked for" : "before a quiet window (since the last dump)");
     if(flags & RTWQ_DUMP)
         return;
