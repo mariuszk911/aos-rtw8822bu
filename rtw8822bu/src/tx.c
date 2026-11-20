@@ -4,6 +4,15 @@
  * queue select like usb.c rtw_usb_parse() does with rqpn_table_8822b[3].
  * Management frames go out synchronously from the unit task, data frames
  * asynchronously through a ring of slots (RTW_TX_SLOTS).
+ *
+ * A slot's life: filled (ru_TxCur, up to TX_AGG_MAX frames) -> closed
+ * (ts_Ready) -> sent (ts_Pending) -> done. Closed slots go out in ring order
+ * while fewer than RTW_TX_INFLIGHT transfers are queued; a completion sends
+ * the next one. When the unit task runs out of requests it closes the slot
+ * being filled only if a transfer may go out now: with one in flight the
+ * frames wait and gather more (TCP sends in ACK-clocked bursts that the old
+ * "flush when the port is empty" sent one frame per transfer), and the unit
+ * task never blocks on a transfer unless the whole ring is in use.
  */
 
 #include "common.h"
@@ -80,22 +89,72 @@ static UBYTE *tx_prepare(const struct RtwTxInfo *ti, UBYTE *buf, const UBYTE *fr
 }
 
 static void tx_finish(struct RtwUnit *u, struct RtwTxSlot *ts);
+static void tx_close(struct RtwUnit *u, struct RtwTxSlot *ts);
 
-/* Keep at most `keep` slot transfers queued (other than `self`): wait for
-   the oldest ones to finish. */
-static void tx_limit_inflight(struct RtwUnit *u, struct RtwTxSlot *self, UWORD keep)
+/* Slots in ring order, oldest first: the one at ru_TxHead is the next to
+   fill (or being filled, then it is ru_TxCur), the ones after it were
+   filled before. */
+static struct RtwTxSlot *tx_ring(struct RtwUnit *u, UWORD i)
+{
+    return &u->ru_TxSlot[(u->ru_TxHead + i) % RTW_TX_SLOTS];
+}
+
+static UWORD tx_inflight(struct RtwUnit *u)
 {
     UWORD i, n = 0;
 
     for(i = 0; i < RTW_TX_SLOTS; i++)
-        if(&u->ru_TxSlot[i] != self && u->ru_TxSlot[i].ts_Pending)
+        if(u->ru_TxSlot[i].ts_Pending)
             n++;
-    /* slots go out in ring order: the oldest pending one follows ru_TxHead */
-    for(i = 0; n > keep && i < RTW_TX_SLOTS; i++)
-    {
-        struct RtwTxSlot *ts = &u->ru_TxSlot[(u->ru_TxHead + i) % RTW_TX_SLOTS];
+    return n;
+}
 
-        if(ts != self && ts->ts_Pending)
+static void tx_send(struct RtwUnit *u, struct RtwTxSlot *ts)
+{
+    ULONG s0;
+    UWORD h = u->ru_TxHistN++ & 7;
+
+    u->ru_TxHistLen[h] = ts->ts_Len;
+    u->ru_TxHistW0[h] = *(ULONG *) ts->ts_Buf;
+    u->ru_TxHistW1[h] = *(ULONG *) (ts->ts_Buf + 4);
+    ts->ts_Ready = FALSE;
+    ts->ts_Pending = TRUE;
+    s0 = rtw_eclock(u);
+    psdSendPipe(ts->ts_Pipe, ts->ts_Buf, ts->ts_Len);
+    u->ru_TxSendT += rtw_eclock(u) - s0;
+    u->ru_TxAsync += ts->ts_Num;
+    u->ru_TxSubmits++;
+    ts->ts_Num = 0;
+    ts->ts_Off = ts->ts_Len = 0;
+}
+
+/* Send closed slots, oldest first, while there is room in flight. */
+static void tx_kick(struct RtwUnit *u)
+{
+    UWORD i, n = tx_inflight(u);
+
+    for(i = 0; i < RTW_TX_SLOTS && n < RTW_TX_INFLIGHT; i++)
+    {
+        struct RtwTxSlot *ts = tx_ring(u, i);
+
+        if(ts != u->ru_TxCur && ts->ts_Ready)
+        {
+            tx_send(u, ts);
+            n++;
+        }
+    }
+}
+
+/* Wait for the oldest transfer in flight; FALSE if there is none. */
+static BOOL tx_wait_oldest(struct RtwUnit *u)
+{
+    UWORD i;
+
+    for(i = 0; i < RTW_TX_SLOTS; i++)
+    {
+        struct RtwTxSlot *ts = tx_ring(u, i);
+
+        if(ts->ts_Pending)
         {
             ULONG w0 = rtw_eclock(u);
 
@@ -103,9 +162,20 @@ static void tx_limit_inflight(struct RtwUnit *u, struct RtwTxSlot *self, UWORD k
             tx_finish(u, ts);
             u->ru_TxWaitT += rtw_eclock(u) - w0;
             u->ru_TxWaitN++;
-            n--;
+            return TRUE;
         }
     }
+    return FALSE;
+}
+
+/* Everything queued goes out and is finished (before a frame that does not
+   use the slots, to keep the order and one transfer in flight). */
+static void tx_drain(struct RtwUnit *u)
+{
+    if(u->ru_TxCur && u->ru_TxCur->ts_Num)
+        tx_close(u, u->ru_TxCur);
+    while(tx_wait_oldest(u))
+        tx_kick(u);
 }
 
 /* Synchronous: management frames and what has no slot. */
@@ -125,8 +195,7 @@ LONG rtw_tx_frame(struct RtwUnit *u, const struct RtwTxInfo *ti, const UBYTE *fr
     if(u->ru_TxFailRun >= 2 && u->ru_EFreq &&
        rtw_eclock(u) - u->ru_TxBlockT0 < u->ru_EFreq * RTW_TX_BLOCK_SECS)
         return RTW_EBUSY;               /* the chip is not taking data: do not queue NAK timeouts */
-    rtw_tx_flush(u);                    /* keep the order with data frames still waiting */
-    tx_limit_inflight(u, NULL, 0);      /* never a second transfer queued next to a slot's */
+    tx_drain(u);                        /* keep the order; never a second transfer next to a slot's */
     d = tx_prepare(ti, u->ru_TxBuf, frame, len);
 
     /* the pipe sends a zero-length packet after a multiple of the
@@ -188,7 +257,10 @@ BOOL rtw_tx_complete(struct RtwUnit *u, struct PsdPipe *pp)
         if(u->ru_TxSlot[i].ts_Pipe == pp)
         {
             if(u->ru_TxSlot[i].ts_Pending)
+            {
                 tx_finish(u, &u->ru_TxSlot[i]);
+                tx_kick(u);             /* the next closed slot goes out */
+            }
             return TRUE;
         }
     return FALSE;
@@ -205,6 +277,7 @@ void rtw_tx_stop(struct RtwUnit *u)
 
         ts->ts_Num = 0;
         ts->ts_Off = ts->ts_Len = 0;
+        ts->ts_Ready = FALSE;
         if(ts->ts_Pending)
         {
             if(!rtw_pipe_abort(u, ts->ts_Pipe))
@@ -250,39 +323,30 @@ static void tx_set_agg(UBYTE *d, UBYTE n)
     d[29] = csum >> 8;
 }
 
-/* send what the slot holds */
-static void tx_submit_slot(struct RtwUnit *u, struct RtwTxSlot *ts)
+/* The slot is complete: it goes out now if a transfer may, else after the
+   ones before it. */
+static void tx_close(struct RtwUnit *u, struct RtwTxSlot *ts)
 {
-    ULONG s0;
-
     if(!ts->ts_Num)
         return;
     if(ts->ts_Num > 1)
         tx_set_agg(ts->ts_Buf, (UBYTE) ts->ts_Num);
-    u->ru_TxCur = NULL;
-    u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
+    ts->ts_Ready = TRUE;
+    if(u->ru_TxCur == ts)
     {
-        UWORD h = u->ru_TxHistN++ & 7;
-
-        u->ru_TxHistLen[h] = ts->ts_Len;
-        u->ru_TxHistW0[h] = *(ULONG *) ts->ts_Buf;
-        u->ru_TxHistW1[h] = *(ULONG *) (ts->ts_Buf + 4);
+        u->ru_TxCur = NULL;
+        u->ru_TxHead = (u->ru_TxHead + 1) % RTW_TX_SLOTS;
     }
-    tx_limit_inflight(u, ts, RTW_TX_INFLIGHT - 1);
-    ts->ts_Pending = TRUE;
-    s0 = rtw_eclock(u);
-    psdSendPipe(ts->ts_Pipe, ts->ts_Buf, ts->ts_Len);
-    u->ru_TxSendT += rtw_eclock(u) - s0;
-    u->ru_TxAsync += ts->ts_Num;
-    u->ru_TxSubmits++;
-    ts->ts_Num = 0;
-    ts->ts_Off = ts->ts_Len = 0;
+    tx_kick(u);
 }
 
+/* The unit task has no more requests: close the slot being filled if it
+   can go out at once. With a transfer in flight its frames wait for more;
+   that transfer's completion wakes the unit task and brings us back here. */
 void rtw_tx_flush(struct RtwUnit *u)
 {
-    if(u->ru_TxCur && u->ru_TxCur->ts_Num)
-        tx_submit_slot(u, u->ru_TxCur);
+    if(u->ru_TxCur && u->ru_TxCur->ts_Num && tx_inflight(u) < RTW_TX_INFLIGHT)
+        tx_close(u, u->ru_TxCur);
 }
 
 /* The slot a data frame is built in: the one being filled if it has room,
@@ -297,20 +361,18 @@ static struct RtwTxSlot *tx_acquire(struct RtwUnit *u)
     {
         if(tx_slot_room(u->ru_TxCur))
             return u->ru_TxCur;
-        tx_submit_slot(u, u->ru_TxCur);
+        tx_close(u, u->ru_TxCur);
     }
     ts = &u->ru_TxSlot[u->ru_TxHead];
     if(!ts->ts_Pipe)
         return NULL;
-    if(ts->ts_Pending)
+    if(ts->ts_Pending || ts->ts_Ready)  /* the whole ring is in use */
     {
-        ULONG w0 = rtw_eclock(u);
-
         u->ru_TxWaits++;
-        psdWaitPipe(ts->ts_Pipe);       /* also takes its message off the port */
-        tx_finish(u, ts);
-        u->ru_TxWaitT += rtw_eclock(u) - w0;
-        u->ru_TxWaitN++;
+        while((ts->ts_Pending || ts->ts_Ready) && tx_wait_oldest(u))
+            tx_kick(u);
+        if(ts->ts_Pending || ts->ts_Ready)
+            return NULL;                /* cannot happen: ready slots wait only behind a pending one */
     }
     u->ru_TxCur = ts;
     return ts;
@@ -334,7 +396,7 @@ static LONG tx_commit(struct RtwUnit *u, struct RtwTxSlot *ts, const struct RtwT
     ts->ts_Len = ts->ts_Off + total;
     ts->ts_Off = (ts->ts_Len + 7) & ~7UL;
     if(flush_now || !tx_slot_room(ts))
-        tx_submit_slot(u, ts);
+        tx_close(u, ts);
     return RTW_OK;
 }
 

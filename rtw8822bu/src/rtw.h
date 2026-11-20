@@ -192,7 +192,8 @@ struct RtwTxSlot
     struct PsdPipe *ts_Pipe;
     APTR            ts_Mem;
     UBYTE          *ts_Buf;           /* ts_Buf: RTW_TXBUF_SIZE, cache-line aligned */
-    BOOL            ts_Pending;
+    BOOL            ts_Pending;               /* bulk OUT in flight */
+    BOOL            ts_Ready;                 /* closed, waits for its turn to go out */
     ULONG           ts_Off;                    /* next frame starts here (8-aligned) */
     ULONG           ts_Len;                    /* bytes used, without the last padding */
     UWORD           ts_Num;                    /* frames aggregated in this transfer */

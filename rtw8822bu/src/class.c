@@ -421,6 +421,7 @@ AROS_UFH0(void, rtwUnitTask)
                 {
                     u->ru_CfgDirty = FALSE;
                     rtw_cfg_load(u, FALSE);
+                    busy = TRUE;            /* its register I/O may eat a TX completion's signal */
                 }
                 if(rtw_cfg_poll(u))
                     busy = TRUE;
