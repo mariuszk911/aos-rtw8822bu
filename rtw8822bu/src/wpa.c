@@ -153,7 +153,7 @@ LONG rtw_wpa_prepare(struct RtwUnit *u, const struct RtwNet *net)
         return RTW_ENOTSUP;
     }
     /* no passphrase is fine with a PMK for this SSID from the prefs
-       (config.c puts it into the cache with an empty passphrase) */
+       (wifimanager/config.c puts it into the cache with an empty passphrase) */
     if(!u->ru_Passphrase[0] &&
        !(u->ru_PmkValid && !u->ru_PmkPass[0] && !strcmp((char *) u->ru_PmkSsid, net->ssid)))
     {
