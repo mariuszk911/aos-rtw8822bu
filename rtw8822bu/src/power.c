@@ -104,13 +104,33 @@ void rtw_set_tx_power(struct RtwUnit *u, UBYTE ch)
             }
         }
     }
-    if(!u->ru_PowerLogged)
+    /* once per operating channel (not for every scan channel) */
+    if(u->ru_PowerLogged != ch && !u->ru_Scanning)
     {
-        u->ru_PowerLogged = TRUE;
+        const UBYTE *t = u->ru_EfuseMap + EFUSE_TXPWR;
+
+        u->ru_PowerLogged = ch;
         psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
                        "TX power ch %ld: A cck %ld ofdm %ld, B cck %ld ofdm %ld",
                        (ULONG) ch, (ULONG) power_index(u, 0, ch, 0), (ULONG) power_index(u, 0, ch, 4),
                        (ULONG) power_index(u, 1, ch, 0), (ULONG) power_index(u, 1, ch, 4));
+        if(ch > 14)
+        {
+            UBYTE path;
+
+            /* the 5 GHz part of the calibration: bw40_base[14], ht_1s, ht_2s-4s,
+               ofdm_ns(2), vht_1s-4s */
+            for(path = 0; path < 2; path++, t += EFUSE_TXPWR_PATH)
+                psdAddErrorMsg(RETURN_OK, (STRPTR) rtw_libname,
+                               "eFuse 5G path %lc: %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx | "
+                               "%02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx",
+                               (ULONG) ('A' + path),
+                               (ULONG) t[18], (ULONG) t[19], (ULONG) t[20], (ULONG) t[21], (ULONG) t[22],
+                               (ULONG) t[23], (ULONG) t[24], (ULONG) t[25], (ULONG) t[26], (ULONG) t[27],
+                               (ULONG) t[28], (ULONG) t[29], (ULONG) t[30], (ULONG) t[31],
+                               (ULONG) t[32], (ULONG) t[33], (ULONG) t[34], (ULONG) t[35], (ULONG) t[36],
+                               (ULONG) t[37], (ULONG) t[38], (ULONG) t[39], (ULONG) t[40], (ULONG) t[41]);
+        }
     }
 }
 

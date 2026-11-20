@@ -366,7 +366,7 @@ struct RtwUnit
     UBYTE              ru_BaWait;       /* watchdog ticks left for the response */
     UBYTE              ru_AmpduFactor;  /* TX desc max aggregation number */
     UBYTE              ru_AmpduDensity; /* TX desc minimum MPDU start spacing */
-    BOOL               ru_PowerLogged;
+    UBYTE              ru_PowerLogged;  /* channel of the last TX power log line, 0 = none */
     ULONG              ru_TxReports, ru_TxAcked;
     struct RtwNet      ru_CurNet;       /* the network we joined */
     struct List        ru_EventList;    /* pending S2_ONEVENT requests */
