@@ -9,10 +9,12 @@ One binary: like asixeth.class, the class binds the USB device and registers
 ## Status
 
 Works with Roadshow every day: boot, auto-connect, DHCP, WPA2-PSK (in-driver supplicant or
-WirelessManager), 802.11n 20 MHz with A-MPDU both ways. Measured on Emu68 (Pi 4), Poseidon 6.2,
-xhci.device 6.3, AP on channel 1: **21.5 Mbit/s down / 12.4 up** with AmiSpeedTest; ~38 / ~19
-Mbit/s with the UDP harness (`RtwBench`). Open work and known limits: `../TODO.md`; history,
-measurements and the test procedure: `../HANDOFF.md`.
+WirelessManager), 802.11n 20 MHz with A-MPDU both ways, hot unplug/replug with the stack online
+(the unit goes offline and comes back). 802.11ac (VHT 80 MHz) and 40 MHz on 5 GHz join, but the
+80 MHz link is not stable yet. Measured on Emu68 (Pi 4), Poseidon 6.2, xhci.device 6.3, AP on
+channel 1: **~21 Mbit/s down / ~11-12 up** with AmiSpeedTest; ~38 / ~19-25 Mbit/s with the UDP
+harness (`RtwBench`). The limit is the CPU cost of the USB stack. Open work and known limits:
+`../TODO.md`; current state, test procedure and history: `../HANDOFF.md`.
 
 ## Install
 
@@ -31,7 +33,8 @@ adapter present) opens a small WiFi manager: status and signal, a network list
   itself; WirelessManager or another SANA-II tool is in charge. This also
   disables the rest of the window.
 - Off: the built-in manager connects to the saved network at start-up
-  (**Auto-connect on startup**) and reconnects after a lost link.
+  (**Auto-connect on startup**) and reconnects after a lost link or a replug. It scans the
+  channel the network was on when saved first (~1 s) and the full band only if it moved (~22 s).
 - **Connect** joins for this session. **Save** stores both checkboxes and the
   network you are connected to through the built-in manager.
 - Settings are kept per adapter in Poseidon's prefs (chunk `RTWC`). For WPA2,
@@ -40,6 +43,16 @@ adapter present) opens a small WiFi manager: status and signal, a network list
 - Save writes all of Poseidon's prefs to disk, so unsaved Trident changes are
   saved with them.
 - From the shell: `RtwJoin <ssid> PASS <passphrase> SAVE` and `RtwJoin EXTMGR ON|OFF`.
+
+## For SANA-II clients
+
+- Unplug: `S2EVENT_OFFLINE` (and `HARDWARE`, `DISCONNECT`), reads fail with
+  `S2WERR_UNIT_OFFLINE`, `S2_ONEVENT` requests keep waiting; replug of the same adapter:
+  the same unit, back online with `S2EVENT_ONLINE` if it was online.
+- Link: `S2EVENT_CONNECT` once usable (after the WPA2 keys with the built-in supplicant,
+  at association with an external one), `S2EVENT_DISCONNECT` when lost.
+- `S2_GETNETWORKINFO` / `S2_GETSIGNALQUALITY` answer while not associated (all-zero BSSID,
+  -100 dBm), as prism2.device does.
 
 ## Tools
 
