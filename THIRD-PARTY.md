@@ -19,10 +19,12 @@ generated tables and definitions `rtw8822bu/src/tables_8822b.c`, `tables_8822b.h
 - `newstyle.h`: Copyright 1995-2011 The AROS Development Team, APL-1.1.
 - `sana2wireless.h`: Copyright 2011-2013 Neil Cafferkey, as distributed with AROS (APL-1.1).
 
+The APL-1.1 licence text is in `rtw8822bu/include/devices/LICENSE.APL`.
+
 These headers are only needed to build from source; the binaries contain no code from them.
 
-## Realtek firmware (`Firmware/rtw8822b_fw.bin`, release archive only)
+## Realtek firmware (`rtw8822b_fw.bin`, not in this repository)
 
 From the linux-firmware repository (`rtw88/rtw8822b_fw.bin`). Copyright Realtek
-Semiconductor Corp. Redistributed unmodified under Realtek's firmware licence,
-included as `Firmware/LICENCE.rtlwifi_firmware.txt` (in this repository: `rtw8822bu/firmware/`). Not part of the source tree.
+Semiconductor Corp. It may be redistributed unmodified under Realtek's firmware licence,
+`rtw8822bu/firmware/LICENCE.rtlwifi_firmware.txt`, which must ship with it.

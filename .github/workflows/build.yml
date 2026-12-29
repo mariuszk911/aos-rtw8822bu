@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: amigadev/m68k-amigaos-gcc:with-make
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: BlitterStudio/poseidon-usb
+          ref: 817f7bd59ac0cc758acb48a11ec78fd1ed5c8dfa
+          path: sdk/poseidon-usb-main
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mariuszk911/neptune-usb-stack
+          ref: 13f76a5c687f04d76a324511a424d0b1aab7275a
+          path: sdk/neptune-usb-stack-main
+
+      - name: Crypto test vectors
+        run: |
+          cd rtw8822bu
+          cc -DRTW_HOST_TEST -Isrc -o "$RUNNER_TEMP/test_crypto" tools/test_crypto.c src/crypto.c
+          "$RUNNER_TEMP/test_crypto"
+
+      - name: Generate Poseidon SDK headers
+        run: |
+          docker run --rm -v "$PWD/sdk/poseidon-usb-main:/work" -w /work "$IMAGE" \
+            sh -c 'export PATH=/opt/amiga/bin:$PATH; make sdk'
+
+      - name: Build both stacks
+        run: rtw8822bu/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtw8822bu
+          path: |
+            rtw8822bu/build/*/rtw8822bu.class
+            rtw8822bu/build/*/rtw8822bu.usbclass
+            rtw8822bu/build/*/Rtw*
+            rtw8822bu/firmware/LICENCE.rtlwifi_firmware.txt
+            README.md
+            LICENSE
+            THIRD-PARTY.md

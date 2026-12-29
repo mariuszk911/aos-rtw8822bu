@@ -1,7 +1,8 @@
 # rtw8822bu.class — WiFi for the Amiga with RTL8822BU USB adapters
 
 `rtw8822bu.class` is a driver for USB WiFi adapters built on the Realtek RTL8822BU chip
-(802.11ac, dual band, 2x2). It runs on AmigaOS 3.x with the Poseidon or Neptune USB stack and gives
+(802.11ac, dual band, 2x2). It runs on AmigaOS 3.x with the Poseidon USB stack (a Neptune
+build exists but is untested) and gives
 your TCP/IP stack (Roadshow or any other SANA-II stack) a network device,
 `rtw8822bu.device`, just like a wired network card.
 
@@ -9,7 +10,9 @@ It includes its own WiFi manager (a settings window in Trident with scan, connec
 auto-connect and reconnect), so you don't need any extra software to get online. It also
 works with WirelessManager if you prefer that.
 
-Version 0.1 — first public release.
+Version 0.1 — early source release. There is no ready-made archive yet: build from source
+(see [Building from source](#building-from-source)) or take the files from a run of the
+repository's **build** workflow on GitHub.
 
 ---
 
@@ -39,8 +42,9 @@ Version 0.1 — first public release.
 - **Security:** open networks and WPA2-Personal (WPA2-PSK with AES/CCMP).
 - **Built-in WiFi manager:** a settings window in Trident shows the connection status and
   signal, scans for networks, connects, and remembers one network to join automatically.
-- **Automatic reconnect:** if the link is lost (the access point restarts, you walk out of
-  range, the adapter is unplugged and plugged back in), the driver connects again by itself.
+- **Automatic reconnect:** if the link is lost, the driver tries to connect again by itself.
+  Unplugging and replugging the adapter is tested; an access point restart or going out of
+  range is not yet.
 - **Fast start-up:** the saved network's channel is checked first, so joining at boot
   usually takes about a second.
 - **Hot plug:** you can unplug the adapter while Roadshow is running. The interface goes
@@ -53,7 +57,8 @@ Version 0.1 — first public release.
 
 - An Amiga with a **68020 CPU or better** (accelerator, PiStorm/Emu68, etc.).
 - **AmigaOS 3.x** (developed and tested on 3.2).
-- **Poseidon** USB stack (tested with Poseidon 6.2) or **Neptune** (6.3 and later), and a USB
+- **Poseidon** USB stack (tested with Poseidon 6.2) or **Neptune** (6.3 and later; **untested**:
+  the driver builds for it but has not been run on it), and a USB
   host controller with a working driver for that stack. A USB 2.0 or USB 3.0 controller is
   recommended; USB 1.1 controllers are far too slow for WiFi. Each stack has its own build of
   the driver and of the tools `RtwSettings`, `RtwLog` and `RtwReload`: `rtw8822bu.class` for
@@ -61,7 +66,9 @@ Version 0.1 — first public release.
 - A SANA-II **TCP/IP stack**, e.g. Roadshow.
 - **MUI 3.8 or later** for the settings window. Without MUI the driver still works; you then
   set up WiFi with the shell tools or WirelessManager.
-- The Realtek firmware file **`rtw8822b_fw.bin`** (included in the release archive).
+- The Realtek firmware file **`rtw8822b_fw.bin`**, from
+  [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/rtw88/rtw8822b_fw.bin)
+  (not part of this repository).
 
 ## Supported adapters
 
@@ -87,23 +94,23 @@ To find your adapter's ID, plug it in and look at it in Trident's **Devices** li
 
 ## Installation
 
-The release archive contains:
+You need these files:
 
-| Path in the archive | What |
+| File | Where it comes from |
 |---|---|
-| `rtw8822bu.class` | the driver |
-| `Firmware/rtw8822b_fw.bin` | Realtek's firmware for the chip |
-| `Firmware/LICENCE.rtlwifi_firmware.txt` | the firmware's licence |
-| `C/RtwSettings`, `C/RtwScan`, `C/RtwJoin`, `C/RtwLog` | shell tools |
-| `README.md`, `LICENSE`, `THIRD-PARTY.md` | documentation |
-| `src/` | source code |
+| `rtw8822bu.class` (Neptune: `rtw8822bu.usbclass`) | the build output |
+| `RtwSettings`, `RtwScan`, `RtwJoin`, `RtwLog` | the build output |
+| `rtw8822b_fw.bin` | linux-firmware, `rtw88/rtw8822b_fw.bin` |
+
+The paths below assume you have put them all in one drawer on the Amiga and made it the
+current directory.
 
 ### Step by step
 
 1. **Firmware.** Copy the firmware to `DEVS:Firmware/`:
    ```
    MakeDir DEVS:Firmware
-   Copy Firmware/rtw8822b_fw.bin DEVS:Firmware/
+   Copy rtw8822b_fw.bin DEVS:Firmware/
    ```
    (`MakeDir` complains if the drawer already exists; that is fine.) The file name must be
    exactly `rtw8822b_fw.bin`.
@@ -123,7 +130,7 @@ The release archive contains:
 
 4. **Tools (optional but recommended).**
    ```
-   Copy C/#? C:
+   Copy Rtw(Settings|Scan|Join|Log) C:
    ```
 
 5. **Plug in the adapter.** In Trident's **Devices** page it appears with
@@ -402,8 +409,10 @@ with the wireless extensions from `devices/sana2wireless.h`
 Building needs the m68k-amigaos-gcc toolchain (GCC 6.5, with `sfdc`), the MUI SDK and the
 SDK of each USB stack. `rtw8822bu/build.sh` runs the build in a Docker container
 (`amigadev/m68k-amigaos-gcc`): `build.sh [poseidon|neptune|both] [clean]`; without a
-stack it builds both. Set `POSEIDON_SDK` to a Poseidon SDK tree with its generated
-headers and `NEPTUNE_SDK` to a Neptune source tree. The output goes to
+stack it builds both. Set `POSEIDON_SDK` to a
+[Poseidon](https://github.com/BlitterStudio/poseidon-usb) tree with its generated headers
+(`make sdk`) and `NEPTUNE_SDK` to a
+[Neptune](https://github.com/mariuszk911/neptune-usb-stack) source tree. The output goes to
 `rtw8822bu/build/poseidon/` and `rtw8822bu/build/neptune/`.
 
 The driver in `rtw8822bu/src/` (chip, SANA-II, connection keep-alive in `link.c`, stored
@@ -417,8 +426,8 @@ talks to the driver only through `rtw8822bu.device`.
 - The chip support is ported from the Linux **rtw88** driver, Copyright (c) 2018-2019
   Realtek Corporation, dual-licensed GPL-2.0 OR BSD-3-Clause and used here under
   BSD-3-Clause.
-- The **firmware** `rtw8822b_fw.bin` is Copyright Realtek Semiconductor Corp., redistributed
-  unmodified under Realtek's licence (`Firmware/LICENCE.rtlwifi_firmware.txt`).
+- The **firmware** `rtw8822b_fw.bin` is Copyright Realtek Semiconductor Corp., under Realtek's
+  licence (`rtw8822bu/firmware/LICENCE.rtlwifi_firmware.txt`).
 - Other third-party parts (SANA-II and AROS headers): `THIRD-PARTY.md`.
 
 Thanks to the authors of Poseidon, Neptune, Roadshow, the Linux rtw88 driver, and the AROS
