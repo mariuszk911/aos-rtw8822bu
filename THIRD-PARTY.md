@@ -23,7 +23,7 @@ The APL-1.1 licence text is in `rtw8822bu/include/devices/LICENSE.APL`.
 
 These headers are only needed to build from source; the binaries contain no code from them.
 
-## Realtek firmware (`rtw8822b_fw.bin`, not in this repository)
+## Realtek firmware (`Firmware/rtw8822b_fw.bin`, release archive only)
 
 From the linux-firmware repository (`rtw88/rtw8822b_fw.bin`). Copyright Realtek
 Semiconductor Corp. It may be redistributed unmodified under Realtek's firmware licence,

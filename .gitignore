@@ -1,5 +1,6 @@
 # build output
 rtw8822bu/build/
+/dist/
 
 # local copies of third-party trees (Poseidon SDK, Linux rtw88, AROS drivers)
 sdk/

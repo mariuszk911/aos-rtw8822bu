@@ -13,7 +13,7 @@
 #include <proto/dos.h>
 #include <string.h>
 
-const char version[] __attribute__((used)) = "$VER: RtwScan 0.1 (17.11.2026)";
+const char version[] __attribute__((used)) = "$VER: RtwScan 0.9.0 (29.12.2026)";
 
 static ULONG tag_data(struct TagItem *t, Tag tag, ULONG def)
 {

@@ -24,7 +24,7 @@
 #include <proto/dos.h>
 #include "rtw8822bu.h"
 
-const char version[] __attribute__((used)) = "$VER: RtwReg 0.1 (18.11.2026)";
+const char version[] __attribute__((used)) = "$VER: RtwReg 0.9.0 (29.12.2026)";
 
 #define MAX_COUNT 1024
 

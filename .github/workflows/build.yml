@@ -1,5 +1,7 @@
 name: build
 
+# Build both stacks, package the .lha and .zip and publish them on version tags.
+
 on:
   push:
   pull_request:
@@ -9,47 +11,101 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  amiga:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     env:
-      IMAGE: amigadev/m68k-amigaos-gcc:with-make
+      # Pinned dependencies. Update a tag or commit together with its checksum,
+      # after testing the new version on the Amiga.
+      FIRMWARE_URL: https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/rtw88/rtw8822b_fw.bin
+      FIRMWARE_SHA256: a72da690597bfa99d8eb6fc2ab090d18d8ad92ac2befd35db1c9e3662d8d8418
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/checkout@v4
         with:
           repository: BlitterStudio/poseidon-usb
           ref: 817f7bd59ac0cc758acb48a11ec78fd1ed5c8dfa
           path: sdk/poseidon-usb-main
-
       - uses: actions/checkout@v4
         with:
           repository: mariuszk911/neptune-usb-stack
           ref: 13f76a5c687f04d76a324511a424d0b1aab7275a
           path: sdk/neptune-usb-stack-main
-
+      # The toolchain image lives in GHCR, tagged with a hash of its Dockerfile:
+      # it is built and pushed only when the Dockerfile changes, otherwise
+      # pulled. build.sh and package.sh pick it up through IMAGE.
+      - name: Toolchain image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          tag=$(sha256sum rtw8822bu/tools/amiga/Dockerfile | cut -c1-16)
+          image="ghcr.io/$owner/rtw8822bu-amiga-toolchain:$tag"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker pull "$image"; then
+            exit 0
+          fi
+          docker build -t "$image" -f rtw8822bu/tools/amiga/Dockerfile rtw8822bu/tools/amiga
+          # Pull requests from forks get a read-only token: build, don't push.
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            docker push "$image"
+          fi
+      - name: Firmware
+        run: |
+          curl --fail --location --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/rtw8822b_fw.bin" "$FIRMWARE_URL"
+          printf '%s  %s\n' "$FIRMWARE_SHA256" "$RUNNER_TEMP/rtw8822b_fw.bin" | sha256sum -c -
+          echo "FIRMWARE=$RUNNER_TEMP/rtw8822b_fw.bin" >> "$GITHUB_ENV"
       - name: Crypto test vectors
         run: |
           cd rtw8822bu
           cc -DRTW_HOST_TEST -Isrc -o "$RUNNER_TEMP/test_crypto" tools/test_crypto.c src/crypto.c
           "$RUNNER_TEMP/test_crypto"
-
-      - name: Generate Poseidon SDK headers
+      - name: Poseidon SDK headers
         run: |
           docker run --rm -v "$PWD/sdk/poseidon-usb-main:/work" -w /work "$IMAGE" \
             sh -c 'export PATH=/opt/amiga/bin:$PATH; make sdk'
-
-      - name: Build both stacks
+      - name: Build
         run: rtw8822bu/build.sh
-
-      - uses: actions/upload-artifact@v4
+      - name: Package
+        run: rtw8822bu/tools/amiga/package.sh
+      - uses: actions/upload-artifact@v7
         with:
-          name: rtw8822bu
-          path: |
-            rtw8822bu/build/*/rtw8822bu.class
-            rtw8822bu/build/*/rtw8822bu.usbclass
-            rtw8822bu/build/*/Rtw*
-            rtw8822bu/firmware/LICENCE.rtlwifi_firmware.txt
-            README.md
-            LICENSE
-            THIRD-PARTY.md
+          # archive: false stores the file as-is; the artifact is named after it.
+          archive: false
+          path: dist/rtw8822bu-*.lha
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: dist/rtw8822bu-*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [amiga]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rtw8822bu-*
+          merge-multiple: true
+          # Keep the .zip a file: by default it is extracted into dist/.
+          skip-decompress: true
+          path: dist
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # The tag must match the version compiled into the class.
+          version=${RELEASE_TAG#v}
+          for f in "dist/rtw8822bu-$version.lha" "dist/rtw8822bu-$version.zip"; do
+            [ -f "$f" ] || { echo "::error::$f missing: tag $RELEASE_TAG does not match the \$VER version"; ls dist; exit 1; }
+          done
+          gh release create "$RELEASE_TAG" dist/*.lha dist/*.zip --verify-tag --generate-notes

@@ -633,7 +633,8 @@ void rtw_quiet_start(struct RtwUnit *u, ULONG flags, ULONG secs);
 void rtw_quiet_end(struct RtwUnit *u);
 
 #define RTW_VERSION  0
-#define RTW_REVISION 1
+#define RTW_REVISION 9
+#define RTW_PATCH    0      /* release 0.9.0; exec versions have no third part */
 extern const char rtw_libname[];
 extern const char rtw_idstring[];   /* $VER string, shared with the device */
 /* Debug log: progress and diagnostic lines in the stack's log only when set

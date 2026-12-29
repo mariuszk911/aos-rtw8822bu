@@ -16,7 +16,7 @@
 struct ExecBase *SysBase;
 
 const char rtw_idstring[] =
-    "$VER: " RTW_CLASS_NAME " " RTW_STR(RTW_VERSION) "." RTW_STR(RTW_REVISION)
+    "$VER: " RTW_CLASS_NAME " " RTW_STR(RTW_VERSION) "." RTW_STR(RTW_REVISION) "." RTW_STR(RTW_PATCH)
     " (" RTW_DATE ")\r\n";
 
 static struct RtwBase *LibInit(register struct RtwBase *nh __asm("d0"),

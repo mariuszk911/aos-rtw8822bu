@@ -10,7 +10,7 @@
 #include <proto/dos.h>
 #include "usbstack.h"
 
-const char version[] __attribute__((used)) = "$VER: RtwSettings 0.1 (18.11.2026)";
+const char version[] __attribute__((used)) = "$VER: RtwSettings 0.9.0 (29.12.2026)";
 
 /* usbDoMethodA(methodid d0, methoddata a1), library vector 7 (-42) */
 static ULONG do_method(struct Library *base, ULONG id, ULONG *data)

@@ -45,7 +45,7 @@ static ULONG now_us(void)
     return tv.tv_secs * 1000000UL + tv.tv_micro;
 }
 
-const char version[] __attribute__((used)) = "$VER: RtwJoin 0.1 (18.11.2026)";
+const char version[] __attribute__((used)) = "$VER: RtwJoin 0.9.0 (29.12.2026)";
 
 static UBYTE rxbuf[1600];
 

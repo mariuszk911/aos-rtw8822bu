@@ -16,7 +16,7 @@
 #include <string.h>
 #include "usbstack.h"
 
-const char version[] __attribute__((used)) = "$VER: RtwLog 0.1 (17.11.2026)";
+const char version[] __attribute__((used)) = "$VER: RtwLog 0.9.0 (29.12.2026)";
 
 #define MAXLINE 240
 #define MARKTEXT "---- RtwLog mark ----"

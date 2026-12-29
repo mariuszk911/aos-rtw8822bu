@@ -10,9 +10,8 @@ It includes its own WiFi manager (a settings window in Trident with scan, connec
 auto-connect and reconnect), so you don't need any extra software to get online. It also
 works with WirelessManager if you prefer that.
 
-Version 0.1 — early source release. There is no ready-made archive yet: build from source
-(see [Building from source](#building-from-source)) or take the files from a run of the
-repository's **build** workflow on GitHub.
+Version 0.9.0 — early release. Download the `.lha` (or `.zip`) from the repository's
+**Releases** page, or [build from source](#building-from-source).
 
 ---
 
@@ -66,9 +65,7 @@ repository's **build** workflow on GitHub.
 - A SANA-II **TCP/IP stack**, e.g. Roadshow.
 - **MUI 3.8 or later** for the settings window. Without MUI the driver still works; you then
   set up WiFi with the shell tools or WirelessManager.
-- The Realtek firmware file **`rtw8822b_fw.bin`**, from
-  [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/rtw88/rtw8822b_fw.bin)
-  (not part of this repository).
+- The Realtek firmware file **`rtw8822b_fw.bin`** (included in the release archive).
 
 ## Supported adapters
 
@@ -94,44 +91,45 @@ To find your adapter's ID, plug it in and look at it in Trident's **Devices** li
 
 ## Installation
 
-You need these files:
+The release archive unpacks to an `rtw8822bu` drawer:
 
-| File | Where it comes from |
+| Path | What |
 |---|---|
-| `rtw8822bu.class` (Neptune: `rtw8822bu.usbclass`) | the build output |
-| `RtwSettings`, `RtwScan`, `RtwJoin`, `RtwLog` | the build output |
-| `rtw8822b_fw.bin` | linux-firmware, `rtw88/rtw8822b_fw.bin` |
+| `Poseidon/rtw8822bu.class`, `Poseidon/C/` | driver and shell tools for Poseidon |
+| `Neptune/rtw8822bu.usbclass`, `Neptune/C/` | the same for Neptune (untested) |
+| `Firmware/` | `rtw8822b_fw.bin` and Realtek's licence for it |
+| `README.md`, `LICENSE`, `THIRD-PARTY.md` | documentation |
 
-The paths below assume you have put them all in one drawer on the Amiga and made it the
-current directory.
+Make the `rtw8822bu` drawer the current directory for the commands below.
 
 ### Step by step
 
 1. **Firmware.** Copy the firmware to `DEVS:Firmware/`:
    ```
    MakeDir DEVS:Firmware
-   Copy rtw8822b_fw.bin DEVS:Firmware/
+   Copy Firmware/rtw8822b_fw.bin DEVS:Firmware/
    ```
    (`MakeDir` complains if the drawer already exists; that is fine.) The file name must be
    exactly `rtw8822b_fw.bin`.
 
 2. **Driver.** Copy the class to Poseidon's class drawer:
    ```
-   Copy rtw8822bu.class SYS:Classes/USB/
+   Copy Poseidon/rtw8822bu.class SYS:Classes/USB/
    ```
 
 3. **Register the class in Poseidon.** Open **Trident**, go to the **Classes** page and
    press **Class Scan** (or **Add** and choose `SYS:Classes/USB/rtw8822bu.class`). Then press
    **Save** so Poseidon loads the class at every start.
 
-   **Neptune:** copy `rtw8822bu.usbclass` to `DEVS:USBClasses/` instead, then press
+   **Neptune:** copy `Neptune/rtw8822bu.usbclass` to `DEVS:USBClasses/` instead, then press
    **Class Scan** and **Save** on the **Classes** page of **Neptune USB**. Where this guide
    says Trident, use Neptune USB.
 
 4. **Tools (optional but recommended).**
    ```
-   Copy Rtw(Settings|Scan|Join|Log) C:
+   Copy Poseidon/C/#? C:
    ```
+   (Neptune: `Neptune/C/#?`)
 
 5. **Plug in the adapter.** In Trident's **Devices** page it appears with
    `rtw8822bu.class` in the **Bindings** column. The **Class** column shows "Vendor": that is
@@ -406,14 +404,15 @@ with the wireless extensions from `devices/sana2wireless.h`
 
 ## Building from source
 
-Building needs the m68k-amigaos-gcc toolchain (GCC 6.5, with `sfdc`), the MUI SDK and the
-SDK of each USB stack. `rtw8822bu/build.sh` runs the build in a Docker container
-(`amigadev/m68k-amigaos-gcc`): `build.sh [poseidon|neptune|both] [clean]`; without a
+Building needs Docker and the SDK of each USB stack. `rtw8822bu/build.sh` runs the build in a
+container made from `rtw8822bu/tools/amiga/Dockerfile` (GCC 6.5, `sfdc`, MUI SDK): `build.sh [poseidon|neptune|both] [clean]`; without a
 stack it builds both. Set `POSEIDON_SDK` to a
 [Poseidon](https://github.com/BlitterStudio/poseidon-usb) tree with its generated headers
 (`make sdk`) and `NEPTUNE_SDK` to a
 [Neptune](https://github.com/mariuszk911/neptune-usb-stack) source tree. The output goes to
 `rtw8822bu/build/poseidon/` and `rtw8822bu/build/neptune/`.
+`FIRMWARE=/path/to/rtw8822b_fw.bin rtw8822bu/tools/amiga/package.sh` then makes the release
+archives in `dist/`. Pushing a `v<version>` tag makes GitHub build and publish them.
 
 The driver in `rtw8822bu/src/` (chip, SANA-II, connection keep-alive in `link.c`, stored
 settings in `settings.c`) and the settings window in `rtw8822bu/src/wifimanager/` are

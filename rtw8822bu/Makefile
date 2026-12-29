@@ -1,4 +1,4 @@
-# rtw8822bu class - build inside amigadev/m68k-amigaos-gcc:with-make (see build.sh)
+# rtw8822bu class - build inside the tools/amiga/Dockerfile image (see build.sh)
 #   make [clean]                    every stack (build/<stack>/)
 #   make STACK=poseidon|neptune [clean]  one stack
 SHELL := /bin/sh
